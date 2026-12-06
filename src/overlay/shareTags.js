@@ -12,6 +12,7 @@ const { formatNametagTagValue, nametagTagCategory, stripNametagIconGlyphs } = re
 
 const STALE_RESULTS_MS = 60 * 1000;
 const MAX_LINES_PER_BROADCAST = 12;
+const AUTO_SHARE_MAX_LINES = 4;
 const SEND_INTERVAL_MS = 400;
 // Cap on the full outgoing chat command including the "/pc " or "/ac "
 // prefix, so formatLine truncates to MAX_PC_LENGTH - CHAT_PREFIX_LENGTH.
@@ -204,6 +205,7 @@ function cautionReasonSnippet(row = {}) {
 }
 
 function numberText(value, digits = 2) {
+    if (value === null) return '—';
     const number = Number(value);
     return Number.isFinite(number) ? number.toFixed(digits) : (0).toFixed(digits);
 }
@@ -251,7 +253,7 @@ function playerShareName(row = {}) {
 function hasPrimaryStat(row = {}, gameMode = 'BEDWARS') {
     row = row || {};
     const value = gameMode === 'SKYWARS' ? row.kdr : row.fkdr;
-    return Number.isFinite(Number(value));
+    return value !== null && Number.isFinite(Number(value));
 }
 
 function nickStatText(row = {}, gameMode = 'BEDWARS', fancy = false) {
@@ -350,7 +352,7 @@ function isStarsOnlyThreat(row, gameMode = 'BEDWARS') {
     return gameMode === 'BEDWARS' && row.starThreat === true && row.fkdrThreat !== true;
 }
 
-// Threat lines show the triggering stat, with FKDR taking priority over stars.
+// Star-only threats show prestige alongside lifetime FKDR when available.
 // fancy=true: star level + checkmark + pipe separators, launcher-selectable.
 function formatLine(row, gameMode, includeSet, fancy = false) {
     const teamLabel = gameMode === 'SKYWARS' ? 'SOLO' : normalizeTeamLabel(row.team);
@@ -373,7 +375,8 @@ function formatLine(row, gameMode, includeSet, fancy = false) {
         const starsOnly = isStarsOnlyThreat(row, gameMode);
         const includePrestige = gameMode !== 'BEDWARS' || starsOnly;
         const prestige = gameMode === 'BEDWARS' && includePrestige ? prestigeText(row, gameMode) : '';
-        const stats = starsOnly ? '' : statTextWithMonthly(row, gameMode, fancy);
+        const stats = starsOnly ? (hasPrimaryStat(row) ? statText(row, gameMode, fancy) : '')
+            : statTextWithMonthly(row, gameMode, fancy);
         line = fancy
             ? `[${teamLabel}] ${playerIdentity({ ...row, name: displayName }, gameMode, includePrestige)}${stats ? ` | ${stats}` : ''}`
             : `[${teamLabel}] ${prestige ? `${prestige} ` : ''}${displayName}${stats ? `: ${stats}` : ''}`;
@@ -470,7 +473,7 @@ function identitySegments(row, displayName, gameMode, nameColor, includePrestige
 // Stat segments: "FKDR: " / "MFKDR: " labels stay white, the numbers take the
 // /stats FKDR (or SkyWars KDR) color. Concatenated text is identical to
 // statTextWithMonthly() so the recolor stays faithful to the sent line.
-function statSegments(row, gameMode, fancy) {
+function statSegments(row, gameMode, fancy, includeMonthly = true) {
     if (gameMode === 'SKYWARS') {
         return [
             seg(fancy ? 'KDR ' : 'KDR: ', STAT_LABEL_COLOR),
@@ -482,7 +485,7 @@ function statSegments(row, gameMode, fancy) {
         seg(numberText(row.fkdr), fkdrColorName(row.fkdr))
     ];
     const monthly = Number(row.monthlyFkdr);
-    if (Number.isFinite(monthly)) {
+    if (includeMonthly && Number.isFinite(monthly)) {
         // fancy separates FKDR/MFKDR with " | ", plain with a single space.
         nodes.push(seg(fancy ? ' | ' : ' ', 'dark_gray'));
         nodes.push(seg('MFKDR: ', STAT_LABEL_COLOR), seg(numberText(monthly), fkdrColorName(monthly)));
@@ -556,12 +559,12 @@ function formatLineComponent(row, gameMode, includeSet, fancy = false) {
         const includePrestige = gameMode !== 'BEDWARS' || starsOnly;
         if (fancy) {
             extra.push(...identitySegments(row, displayName, gameMode, nameColor, includePrestige));
-            if (!starsOnly) extra.push(seg(' | ', 'dark_gray'), ...statSegments(row, gameMode, fancy));
+            if (!starsOnly || hasPrimaryStat(row)) extra.push(seg(' | ', 'dark_gray'), ...statSegments(row, gameMode, fancy, !starsOnly));
         } else {
             const prestige = gameMode === 'BEDWARS' && includePrestige ? prestigeText(row, gameMode) : '';
             if (prestige) extra.push(seg(`${prestige} `, 'gold'));
             extra.push(...nameSegments(displayName, row, nameColor));
-            if (!starsOnly) extra.push(seg(': ', 'gray'), ...statSegments(row, gameMode, fancy));
+            if (!starsOnly || hasPrimaryStat(row)) extra.push(seg(': ', 'gray'), ...statSegments(row, gameMode, fancy, !starsOnly));
         }
     } else {
         extra.push(...nameSegments(displayName, row, nameColor));
@@ -707,9 +710,10 @@ function buildTeamSummaryEntries(rows, includeSet = new Set(SHARE_CATEGORIES), c
         if (category === 'threatStats') {
             const starsOnly = isStarsOnlyThreat(row);
             const value = starsOnly ? row.stars : row.fkdr;
-            counts.threatStats.push(value !== null && value !== undefined && Number.isFinite(Number(value))
+            const stat = value !== null && value !== undefined && Number.isFinite(Number(value))
                 ? `${numberText(value, 0)} ${starsOnly ? 'stars' : 'FKDR'}`
-                : `${starsOnly ? 'Stars' : 'FKDR'} unavailable`);
+                : `${starsOnly ? 'Stars' : 'FKDR'} unavailable`;
+            counts.threatStats.push(starsOnly && hasPrimaryStat(row) ? `${stat} (${numberText(row.fkdr)} FKDR)` : stat);
         }
         else counts[category]++;
         if (category === 'cheaters') detectedCheats(row).forEach(cheat => counts.cheats.add(cheat));
@@ -747,6 +751,61 @@ function buildTeamSummaryEntries(rows, includeSet = new Set(SHARE_CATEGORIES), c
     return entries.concat(fallbacks);
 }
 
+function planAutoShare(rows, gameMode, includeSet) {
+    const eligible = new Map();
+    for (const row of rows) {
+        const name = cleanText(row?.name).toLowerCase();
+        if (name && !row.lookupFailed && rowKind(row, includeSet)) eligible.set(name, row);
+    }
+    const ranked = [...eligible.values()].sort((a, b) =>
+        Boolean(b.isNicked) - Boolean(a.isNicked) ||
+        (b.sortValue || 0) - (a.sortValue || 0) || a.name.localeCompare(b.name));
+    const groups = new Map();
+    if (gameMode === 'BEDWARS' && ranked.length > AUTO_SHARE_MAX_LINES) {
+        for (const row of ranked) {
+            const team = normalizeTeamLabel(row.team);
+            if (!BEDWARS_TEAM_ORDER.includes(team)) continue;
+            if (!groups.has(team)) groups.set(team, []);
+            groups.get(team).push(row);
+        }
+    }
+
+    const candidates = [...groups.values()].filter(team => team.length > 1);
+    const possibleSavings = candidates.reduce((sum, team) => sum + team.length - 1, 0);
+    const needsOverflow = ranked.length - possibleSavings > AUTO_SHARE_MAX_LINES;
+    const limit = AUTO_SHARE_MAX_LINES - Number(needsOverflow);
+    let savingsNeeded = ranked.length - limit;
+    const summaries = new Map();
+    const grouped = new Set();
+    const rank = new Map(ranked.map((row, index) => [row, index]));
+    while (savingsNeeded > 0 && candidates.length) {
+        // Favor groups that save the most lines still needed. For equal
+        // savings, keep the higher-ranked players' individual details.
+        const size = team => Math.min(team.length, savingsNeeded + 1);
+        candidates.sort((a, b) => size(b) - size(a) ||
+            rank.get(b[b.length - size(b)]) - rank.get(a[a.length - size(a)]));
+        const team = candidates.shift();
+        const members = team.slice(-size(team));
+        summaries.set(members[0], members);
+        members.forEach(row => grouped.add(row));
+        savingsNeeded -= members.length - 1;
+    }
+    const entries = [];
+    let covered = 0;
+    for (const row of ranked) {
+        if (entries.length === limit) break;
+        const members = summaries.get(row);
+        if (!members && grouped.has(row)) continue;
+        entries.push(members ? { members } : { row });
+        covered += members?.length ?? 1;
+    }
+    return { entries, omitted: ranked.length - covered };
+}
+
+function autoShareOverflow(omitted) {
+    return { line: `+${omitted} more ${omitted === 1 ? 'player' : 'players'}`, component: null };
+}
+
 // Fake fixtures never enter scans or live sharing; previews use the same
 // formatter as actual team summaries.
 const TEAM_SUMMARY_PREVIEW_PLAYERS = [
@@ -771,6 +830,25 @@ function buildTeamSummaryPreviewEntries(playerCount = null, includeSet = new Set
             })), includeSet, colorLocal)
         };
     });
+}
+
+function buildAutoSharePreviewEntries(includeSet, fancy, colorLocal, monthly) {
+    const names = ['RushGod', 'QuietWins', 'HiddenPlayer', 'HighStats', 'MysteryNick', 'PlayerOne', 'EmeraldRush', 'FinalRunner'];
+    const rows = TEAM_SUMMARY_PREVIEW_PLAYERS.map((player, index) => ({
+        ...player, name: names[index], team: index === names.length - 1 ? 'YELLOW' : player.team, stars: 460,
+        fkdr: player.fkdr ?? 8.42, monthlyFkdr: monthly ? 6.31 : undefined,
+        isNicked: player.kind === 'nicks', isThreat: player.kind === 'threats',
+        fkdrThreat: player.kind === 'threats', sortValue: player.fkdr ?? 8.42
+    }));
+    const { entries, omitted } = planAutoShare(rows, 'BEDWARS', includeSet);
+    const preview = entries.map(({ row, members }) => members
+        ? buildTeamSummaryEntries(members, includeSet, colorLocal)[0]
+        : {
+            line: formatLine(row, 'BEDWARS', includeSet, fancy),
+            component: colorLocal ? formatLineComponent(row, 'BEDWARS', includeSet, fancy) : null
+        });
+    if (omitted) preview.push(autoShareOverflow(omitted));
+    return preview;
 }
 
 // Local preview frames share live /share's message interval, with one owned
@@ -881,7 +959,7 @@ function createShareTagsBroadcaster(deps) {
     function orderedEligibleRows(snapshot, includeSet) {
         const gameMode = snapshot.gameMode;
         const eligible = (snapshot.results || []).filter(row => isEligible(row, includeSet));
-        if (eligible.length === 0) return [];
+        if (state.shareTagsAutoMethod === true || eligible.length === 0) return eligible;
 
         // Arrival mode: keep the scan's own result order, no team grouping.
 
@@ -998,12 +1076,41 @@ function createShareTagsBroadcaster(deps) {
         return { line, component };
     }
 
+    async function sendAutoShare(client, hypixelClient, dest, rows, gameMode, includeSet, isStillActive, report = false) {
+        if (!isStillActive()) return { sent: 0, reason: 'ok', truncated: false };
+        const { entries, omitted } = planAutoShare(rows, gameMode, includeSet);
+        const fancy = Boolean(state.shareTagsFancy);
+        const colorLocal = Boolean(state.shareTagsColorLocal);
+        const lines = await Promise.all(entries.map(({ row, members }) => members
+            ? buildTeamSummaryEntries(members, includeSet, colorLocal)[0]
+            : buildItem(row, gameMode, includeSet, fancy, colorLocal)));
+        if (omitted) lines.push(autoShareOverflow(omitted));
+        let sent = 0;
+        if (report && isStillActive()) {
+            sendLocal(client, `§b§lShare §8» §7Broadcasting §f${lines.length}§7 line(s) to party (${describeIncludeSet(includeSet)}).`);
+        }
+        for (const item of lines) {
+            if (sent) await new Promise(resolve => setTimeout(resolve, SEND_INTERVAL_MS));
+            if (!isStillActive()) break;
+            const result = await sendOutgoingCommand(hypixelClient, `${dest} ${item.line}`, { priority: 90, shouldSend: isStillActive });
+            if (!result?.sent) {
+                if (report) sendLocal(client, `§b§lShare §8» §cSend failed: §7${result?.error?.message || result?.reason || 'queue unavailable'}`);
+                break;
+            }
+            sent++;
+            if (colorLocal && item.component && typeof registerLocalEcho === 'function') {
+                try { registerLocalEcho(item.line, item.component); } catch (e) {}
+            }
+        }
+        return { sent, reason: 'ok', truncated: omitted > 0 };
+    }
+
     // Live streaming sink used during a scan so /share can start sending before
     // the whole scan finishes. Each eligible player enters the queue as soon
     // as their row resolves. Team-summary mode waits for that team's callback,
     // while other completed teams can send without waiting for the full scan.
-    // One serialized queue drains at SEND_INTERVAL_MS with the global line cap,
-    // overlapping sends with the remaining lookups. Guards mirror broadcast().
+    // Auto waits for the finished scan to fit the best results in four lines.
+    // The other methods drain a serialized queue as lookups finish.
     function createStream(client, opts = {}) {
         const gameMode = opts.gameMode || 'BEDWARS';
         const teamSummary = state.shareTagsTeamSummary === true && gameMode === 'BEDWARS';
@@ -1021,6 +1128,26 @@ function createShareTagsBroadcaster(deps) {
         if (!hypixelClient) return noop;
 
         const dest = destinationPrefix();
+        if (state.shareTagsAutoMethod === true) {
+            const rows = new Map();
+            let completion;
+            function accept(row) {
+                if (row?.name && !completion && isStillActive()) rows.set(row.name.toLowerCase(), row);
+            }
+            return {
+                onRow: accept,
+                onTeam(_team, teamRows) { (teamRows || []).forEach(accept); },
+                end() {
+                    if (!completion) {
+                        const eligible = [...rows.values()].filter(row => isEligible(row, includeSet));
+                        rows.clear();
+                        completion = sendAutoShare(client, hypixelClient, dest, eligible, gameMode, includeSet, isStillActive);
+                    }
+                    return completion;
+                }
+            };
+        }
+
         const queue = [];
         const seen = new Set();
         const pendingSummaryRows = new Map(), completedSummaryTeams = new Set();
@@ -1190,6 +1317,11 @@ function createShareTagsBroadcaster(deps) {
             return { sent: 0, reason: 'no-hypixel-client' };
         }
 
+        if (state.shareTagsAutoMethod === true) {
+            const isStillActive = typeof opts.isStillActive === 'function' ? opts.isStillActive : () => true;
+            return sendAutoShare(client, hypixelClient, destinationPrefix(), rows, snapshot.gameMode, includeSet, isStillActive, true);
+        }
+
         const teamSummary = state.shareTagsTeamSummary === true && snapshot.gameMode === 'BEDWARS';
         const built = await buildLinesForRows(teamSummary ? rows : rows.slice(0, MAX_LINES_PER_BROADCAST), snapshot.gameMode, includeSet);
         const totalLines = teamSummary ? built.length : rows.length;
@@ -1266,7 +1398,8 @@ function createShareTagsBroadcaster(deps) {
     }
 
     function setTeamSummary(on) {
-        state.shareTagsTeamSummary = Boolean(on);
+        state.shareTagsAutoMethod = on === 'auto';
+        state.shareTagsTeamSummary = state.shareTagsAutoMethod || Boolean(on);
         if (typeof saveFeatureConfig === 'function') saveFeatureConfig();
     }
 
@@ -1291,7 +1424,8 @@ function createShareTagsBroadcaster(deps) {
             threats: state.shareTagsIncludeThreats,
             destination: state.shareTagsDestination === 'all' ? 'all' : 'party',
             fancy: Boolean(state.shareTagsFancy),
-            teamSummary: state.shareTagsTeamSummary === true,
+            teamSummary: state.shareTagsAutoMethod !== true && state.shareTagsTeamSummary === true,
+            autoMethod: state.shareTagsAutoMethod === true,
             colorLocal: Boolean(state.shareTagsColorLocal),
             monthlyFkdr: state.shareTagsMonthlyFkdr !== false,
             groupByTeam: true
@@ -1299,6 +1433,10 @@ function createShareTagsBroadcaster(deps) {
     }
 
     function getPreview() {
+        if (state.shareTagsAutoMethod === true) {
+            return buildAutoSharePreviewEntries(stateIncludeSet(), Boolean(state.shareTagsFancy), true, state.shareTagsMonthlyFkdr !== false)
+                .map(entry => ({ ...entry, component: entry.component || { text: entry.line }, note: 'Auto', gameMode: 'BEDWARS' }));
+        }
         if (state.shareTagsTeamSummary === true) return buildTeamSummaryPreviewEntries(8, stateIncludeSet(), Boolean(state.shareTagsColorLocal))[0].entries.map(entry => ({ ...entry, note: 'Team summary', gameMode: 'BEDWARS' }));
         return buildPreviewEntries(Boolean(state.shareTagsFancy), state.shareTagsMonthlyFkdr !== false);
     }
@@ -1324,6 +1462,7 @@ module.exports = {
     formatLineComponent,
     buildPreviewEntries,
     buildTeamSummaryPreviewEntries,
+    buildAutoSharePreviewEntries,
     buildTeamSummaryEntries,
     shareStatsFromProfile,
     SEND_INTERVAL_MS,

@@ -101,19 +101,80 @@ async function run() {
     });
     promise = f.resolve(); await f.clock.until(500);
     const other = f.resolve('Another'); await f.clock.until(2000);
-    assert.equal(f.calls.length, 1, '429 pauses the other endpoint and new players.');
+    assert.equal(await promise, uuid);
+    assert.equal(await other, uuid);
+    assert.deepEqual(f.calls.map(c => c.index), [0, 1, 1], '429 pauses only the limited route; new names start on the healthy route.');
+    assert.deepEqual(f.calls.map(c => c.at), [0, 20, 500], 'The official fallback starts immediately, without a minute-long wait.');
     await f.clock.until(5000); await Promise.all([promise, other]);
-    assert(f.calls.slice(1).every(c => c.at >= 2370));
     assert.equal(f.calls.length, 3);
 
-    // A rate limit from the delayed route cancels the original, and its
-    // shared cooldown still applies to the one permitted recovery request.
+    // A rate limit from the delayed route must not cancel a valid primary.
     f = fixture((i, n) => n === 1 ? { ms: 3000 } : { ms: 20, error: failure(429) });
     promise = f.resolve().catch(e => e); await f.clock.until(2000);
-    assert(f.calls[0].aborted); assert.equal(f.calls.length, 2);
-    await f.clock.until(60000); assert.equal(f.calls.length, 2);
-    await f.clock.until(65000); assert.equal((await promise).response.status, 429);
+    assert(!f.calls[0].aborted); assert.equal(f.calls.length, 2);
+    await f.clock.until(4000); assert.equal(await promise, uuid);
+    assert.equal(f.calls.length, 2);
+
+    // With no Retry-After, the observed Mojang edge 429 still leaves the
+    // healthy official route usable throughout its sixty-second cooldown.
+    f = fixture(i => i ? { ms: 100 } : { ms: 20, error: failure(429) });
+    promise = f.resolve(); await f.clock.until(1000); assert.equal(await promise, uuid);
+    promise = f.resolve('Another'); await f.clock.until(2000); assert.equal(await promise, uuid);
+    assert.deepEqual(f.calls.map(c => c.index), [0, 1, 1]);
+
+    // Both routes limited: wait for the first reset, with no extra hedge
+    // sent to the still-limited route and only one recovery request.
+    f = fixture((i, n) => {
+        if (n > 2) return { ms: 100 };
+        const error = failure(429); error.response.headers['retry-after'] = i ? '5' : '2';
+        return { ms: 20, error };
+    });
+    promise = f.resolve(); await f.clock.until(2300);
+    assert.deepEqual(f.calls.map(c => c.index), [0, 1]);
+    assert.equal(f.resolver.getCooldownUntil(), 1002370);
+    await f.clock.until(3000); assert.equal(await promise, uuid);
+    assert.deepEqual(f.calls.map(c => [c.index, c.at]), [[0, 0], [1, 20], [0, 2370]]);
+
+    // An available route failing does not wait behind the other route's
+    // cooldown: its one recovery stays bounded and the 429 remains respected.
+    f = fixture((i, n) => i ? { ms: 20, error: failure(503) } : { ms: 20, error: failure(429) });
+    promise = f.resolve().catch(e => e); await f.clock.until(5000);
+    assert.equal((await promise).response.status, 503);
+    assert.deepEqual(f.calls.map(c => c.index), [0, 1, 1]);
+    assert.deepEqual(f.calls.map(c => c.at), [0, 20, 1040]);
+
+    // An overlapping response can extend one cooldown while another lookup
+    // waits. Re-evaluate both routes and use the earlier remaining reset.
+    f = fixture((i, n) => {
+        const error = failure(429);
+        error.response.headers['retry-after'] = n === 2 ? '10' : '2';
+        return n > 3 ? { ms: 20 } : { ms: n === 2 ? 200 : 20, error };
+    });
+    const firstLimited = f.resolve();
+    const overlapping = f.resolver.resolve('Another', { signal: f.controller.signal, canRetry: () => true, singleAttempt: true })
+        .catch(e => e);
+    await f.clock.until(100);
+    const waiting = f.resolve('Waiting');
+    await f.clock.until(2300);
+    assert.equal(f.calls.length, 3, 'The extended primary cooldown cannot be ignored.');
+    const firstReset = f.resolver.getCooldownUntil() - 1000000;
+    await f.clock.until(4000);
+    assert.equal(await firstLimited, uuid);
+    assert.equal(await waiting, uuid);
+    assert.equal((await overlapping).response.status, 429);
+    assert(f.calls.slice(3).every(call => call.index === 1 && call.at >= firstReset), 'Waiting lookups switch to the fallback reset instead of the extended primary reset.');
+
+    // If both endpoints continue to reject requests, the cycle still has
+    // at most three attempts and cancellation interrupts a cooldown wait.
+    f = fixture(() => ({ ms: 20, error: failure(429) }));
+    promise = f.resolve().catch(e => e); await f.clock.until(60010);
+    assert.equal(f.calls.length, 2);
+    await f.clock.until(61000); assert.equal((await promise).response.status, 429);
     assert.equal(f.calls.length, 3);
+    promise = f.resolve('Another').catch(e => e); await f.clock.until(61100);
+    f.controller.abort(); await f.clock.until(120000);
+    assert.equal((await promise).code, 'STATS_LOOKUP_CANCELLED');
+    assert.equal(f.calls.length, 4, 'Only the newly available fallback may start before cancellation.');
 
     f = fixture(() => ({ ms: 3000 }));
     promise = f.resolve().catch(e => e); await f.clock.until(500); f.controller.abort();

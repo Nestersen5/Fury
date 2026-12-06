@@ -36,7 +36,7 @@ assert(!run.includes('scanInProgress = true') || run.includes('replayScanInProgr
 assert(!/[^.]scanInProgress\b/.test(run.replace(/replayScanInProgress/g, '')), 'must not touch the live scan in-progress flag');
 
 // /scan routes to the replay scan only while watching one.
-assert(/else if \(cmd === '\/scan'\) \{\s*if \(inReplayViewer\) await runReplayScan\(\);\s*else if \(duelsState\.active\) await runDuelsScan\(\);\s*else await runScanForCurrentGame\(\);/.test(proxy),
+assert(/else if \(cmd === '\/scan'\) \{\s*if \(inReplayViewer\) await runReplayScan\(\);\s*else \{\s*const wasDuels = duelsState\.active;[\s\S]*?const run = wasDuels \? runDuelsScan : runScanForCurrentGame;\s*if \(!await run\(\)/.test(proxy),
     '/scan must route to the replay scan while in a replay, otherwise unchanged');
 
 // Presence: the REPLAY sidebar is checked on every sidebar change, and

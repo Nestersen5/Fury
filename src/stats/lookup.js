@@ -79,6 +79,7 @@ function createStatsLookup({ getPlayerData, makeUrchinData, makePingData } = {})
                 status: options.status || '§7Unknown',
                 isNicked: Boolean(options.isNicked),
                 lookupFailed: Boolean(options.lookupFailed),
+                ...(options.verifiedAccountUuid ? { verifiedAccountUuid: options.verifiedAccountUuid } : {}),
                 lookupErrorType: options.errorType || '',
                 lookupErrorMessage: options.message || ''
             },
@@ -92,11 +93,17 @@ function createStatsLookup({ getPlayerData, makeUrchinData, makePingData } = {})
 
     function sendPlayerLookupError(client, target, result) {
         const errorType = result?.errorType || 'lookup_failed';
+        if (['aurora_profile_missing', 'aurora_profile_error', 'mcstats_profile_missing', 'mcstats_profile_error', 'khadow_profile_unavailable', 'stats_provider_changed'].includes(errorType)) {
+            return sendChat(client, `\u00a7c${result.message}`);
+        }
         if (errorType === 'hypixel_key_failed') {
             return sendChat(client, `§cHypixel API key is invalid/expired. Update it with §e/apikey hypixel <key>§c.`);
         }
         if (errorType === 'hypixel_rate_limited') {
             return sendChat(client, '§cHypixel API is rate limited. Try again in a bit.');
+        }
+        if (errorType === 'hypixel_key_unavailable') {
+            return sendChat(client, `\u00a7cHypixel stats are unavailable: \u00a77${result.message || 'Check your Hypixel API key in Fury.'}`);
         }
         if (errorType === 'hypixel_all_keys_unavailable') {
             return sendChat(client, `§cBoth Hypixel API keys are unavailable: §7${result?.message || 'all keys are invalid or rate limited.'}`);
@@ -127,7 +134,7 @@ function createStatsLookup({ getPlayerData, makeUrchinData, makePingData } = {})
             // includeStatus triggers a second Hypixel API request (/status). Keep it
             // opt-in so stats commands stay at one request per player; only /info,
             // where the current server is the point, asks for it.
-            const profile = await getPlayerData(target, { includeErrors: true, includeStatus: Boolean(options.includeStatus) });
+            const profile = await getPlayerData(target, { includeErrors: true, includeStatus: Boolean(options.includeStatus), ...(options.requireHypixel ? { requireHypixel: true } : {}) });
             if (profile?.error) {
                 sendPlayerLookupError(client, target, profile);
                 return null;
@@ -199,6 +206,7 @@ function createStatsLookup({ getPlayerData, makeUrchinData, makePingData } = {})
             return makeFallbackPlayerProfile(name, {
                 lookupFailed: true,
                 errorType: retryProfile?.errorType || 'lookup_failed',
+                verifiedAccountUuid: retryProfile?.verifiedAccountUuid,
                 message: retryProfile?.message || 'Player lookup failed.',
                 status: '§cAPI Lookup Failed'
             });
@@ -208,6 +216,7 @@ function createStatsLookup({ getPlayerData, makeUrchinData, makePingData } = {})
             return makeFallbackPlayerProfile(name, {
                 lookupFailed: true,
                 errorType: profile.errorType,
+                verifiedAccountUuid: profile.verifiedAccountUuid,
                 message: profile.message,
                 status: '§cAPI Lookup Failed'
             });

@@ -71,7 +71,11 @@ module.exports=async function verify({page,output,profile,child,baseline=false,m
         const stopped=()=>page.waitForFunction(()=>document.documentElement.dataset.seasonalMotion==='paused',{polling:100,timeout:7000});
         await open();
         check('Christmas is selected when no seasonal preference is saved',await page.evaluate(()=>document.querySelector('[name="fury-seasonal-theme"]:checked').value==='christmas'&&document.documentElement.dataset.seasonalTheme==='christmas'&&!!document.querySelector('.fury-seasonal-layer')&&localStorage.getItem('fury-seasonal-v1')===null));
+        check('New preferences enable falling snow and lights only',await page.$$eval('.fury-seasonal-effect input',inputs=>inputs.map(input=>input.checked).join() === 'true,false,true,false'));
         await shot('appearance-default-christmas');
+        const seasonalPanel=await page.$('#seasonal-themes');
+        await seasonalPanel.screenshot({path:path.join(output,'seasonal-theme-controls.png')});
+        views.push('seasonal-theme-controls');
         await page.click('[name="fury-seasonal-theme"][value="none"]');await stopped();
         check('Choosing None releases the canvas and saves the choice',await page.evaluate(()=>document.documentElement.dataset.seasonalTheme==='none'&&document.querySelector('.fury-seasonal-canvas').width===0&&JSON.parse(localStorage.getItem('fury-seasonal-v1')).theme==='none'));
         report.measurements.push(await measure(page,'after: None'));
@@ -96,6 +100,9 @@ module.exports=async function verify({page,output,profile,child,baseline=false,m
             return p.theme==='christmas'&&document.documentElement.dataset.theme===before.theme&&document.documentElement.dataset.accent===before.accent&&getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()===before.color;
         },initialAppearance));
         check('Decorations cannot intercept player input',await page.$eval('.fury-seasonal-layer',e=>getComputedStyle(e).pointerEvents==='none'));
+        await page.click('.fury-seasonal-effect:has(#seasonal-edges) > span:nth-child(2)');
+        await page.focus('#seasonal-trail');await page.keyboard.press('Space');
+        check('An effect row click and a focused switch both save',await page.evaluate(()=>document.getElementById('seasonal-edges').checked&&document.getElementById('seasonal-trail').checked));
         check('Snowbank reserves space below the account button',await page.evaluate(()=>document.querySelector('.fury-account-trigger').getBoundingClientRect().bottom<=document.querySelector('.fury-seasonal-bank').getBoundingClientRect().top));
         await shot('appearance-christmas');
         await page.evaluate(()=>activatePage('dashboard'));await delay(300);
@@ -109,9 +116,14 @@ module.exports=async function verify({page,output,profile,child,baseline=false,m
             await page.evaluate(theme=>NesterTheme.apply(theme,false),theme);
             for(const [width,height]of [[1440,900],[1024,680]]){
                 await page.setViewport({width,height});await open();await delay(80);
-                check(theme+' '+width+': seasonal row stays within the page',await page.evaluate(()=>{
-                    const row=document.querySelector('.fury-seasonal-winter'),r=row.getBoundingClientRect();
-                    return row.offsetHeight<=76&&r.left>=0&&r.right<=innerWidth&&document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1;
+                check(theme+' '+width+': compact banner and aligned effect switches fit the page',await page.evaluate(()=>{
+                    const banner=document.querySelector('.fury-seasonal-winter'),r=banner.getBoundingClientRect();
+                    const rows=[...document.querySelectorAll('.fury-seasonal-effect')].map(row=>row.getBoundingClientRect());
+                    const switches=[...document.querySelectorAll('.fury-seasonal-effect .switch')].map(control=>control.getBoundingClientRect());
+                    return banner.offsetHeight<=76&&r.left>=0&&r.right<=innerWidth
+                        &&rows[0].top===rows[1].top&&rows[2].top===rows[3].top
+                        &&switches[0].right===switches[2].right&&switches[1].right===switches[3].right
+                        &&document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth+1;
                 }));
                 if(theme==='graphite'||theme==='light')await shot('appearance-'+theme+'-'+width);
             }

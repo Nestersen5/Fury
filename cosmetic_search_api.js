@@ -116,7 +116,7 @@ function requireAccess(req, res, next) {
     return res.status(401).json({ success: false, error: 'Unauthorized.' });
 }
 
-async function fetchAuroraPlayers(force = false) {
+async function fetchAuroraPlayers(force = false, onRequest = () => {}) {
     const key = auroraKey();
     if (key !== activeAuroraKey) {
         activeAuroraKey = key;
@@ -131,6 +131,7 @@ async function fetchAuroraPlayers(force = false) {
 
     // No trailing slash — Bordic's router 404s on paths ending in "/".
     const url = `https://bordic.xyz/api/v2/resources/${encodeURIComponent(RESOURCE)}`;
+    onRequest(Date.now());
     const response = await axios.get(url, {
         timeout: 20000,
         signal: networkAbort.signal,
@@ -141,7 +142,7 @@ async function fetchAuroraPlayers(force = false) {
         throw new Error(response.data?.message || response.data?.error || 'Aurora request failed.');
     }
 
-    if (key !== auroraKey()) return fetchAuroraPlayers(true);
+    if (key !== auroraKey()) return fetchAuroraPlayers(true, onRequest);
 
     const players = Array.isArray(response.data?.data) ? response.data.data : [];
     memoryCache = {
@@ -195,9 +196,9 @@ function playerResponse(player) {
     };
 }
 
-async function searchCosmetics(input = {}) {
+async function searchCosmetics(input = {}, onRequest) {
     const force = String(input.refresh || '').toLowerCase() === 'true' || input.refresh === '1';
-    const cache = await fetchAuroraPlayers(force);
+    const cache = await fetchAuroraPlayers(force, onRequest);
     const filters = collectFilters(input);
     const limit = Math.min(MAX_LIMIT, Math.max(1, Number(input.limit || 100) || 100));
     const offset = Math.max(0, Number(input.offset || 0) || 0);
@@ -261,21 +262,26 @@ app.get('/api/cosmetics/refresh', requireAccess, async (req, res) => {
     }
 });
 
-app.get('/api/cosmetics/search', requireAccess, async (req, res) => {
-    try {
-        res.json(await searchCosmetics(req.query));
-    } catch (e) {
-        res.status(502).json({ success: false, error: e.message });
-    }
-});
+const { COSMETIC_USAGE_HEADER } = require('./src/net/providerRequestUsage');
 
-app.post('/api/cosmetics/search', requireAccess, async (req, res) => {
+async function respondToCosmeticSearch(req, res) {
+    const requestTimes = [];
+    const setUsageHeader = () => {
+        if (requestTimes.length) res.set(COSMETIC_USAGE_HEADER, requestTimes.join(','));
+    };
     try {
-        res.json(await searchCosmetics(req.body || {}));
+        const result = await searchCosmetics(req.method === 'GET' ? req.query : req.body || {},
+            at => requestTimes.push(at));
+        setUsageHeader();
+        res.json(result);
     } catch (e) {
+        setUsageHeader();
         res.status(502).json({ success: false, error: e.message });
     }
-});
+}
+
+app.get('/api/cosmetics/search', requireAccess, respondToCosmeticSearch);
+app.post('/api/cosmetics/search', requireAccess, respondToCosmeticSearch);
 
 const listener = app.listen(PORT, BIND_HOST, () => {
     console.log(`[CosmeticSearch] Listening on ${BIND_HOST}:${PORT}`);

@@ -24,7 +24,8 @@ module.exports=async function verifyOverlayChatSettings({page,output,profile}){
             for(const row of rows){
                 assert(Math.abs(row.left-reference.left)<1,'Queue labels use the same inset as other settings');
                 assert(Math.abs(row.right-reference.right)<1,'Queue switches use the same inset as other settings');
-                assert(Math.abs(row.height-reference.height)<=1,`Queue rows use the same height as other settings: ${JSON.stringify({reference,row})}`);
+                const contentHeight=geometry=>geometry.height-parseFloat(geometry.divider);
+                assert(Math.abs(contentHeight(row)-contentHeight(reference))<1,`Queue rows use the same content height as other settings: ${JSON.stringify({reference,row})}`);
             }
             assert.strictEqual(rows[0].divider,reference.divider,'Queue rows use the standard divider');
             assert.strictEqual(rows[1].divider,'0px','The last row has no trailing divider');

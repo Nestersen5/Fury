@@ -5,6 +5,7 @@
 module.exports = async function verifyLauncherOrderOverlay({ page, output }) {
     const assert = require('assert');
     const path = require('path');
+    const { eventually } = require('./smoke_packaged_app');
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     await page.waitForFunction('document.documentElement.classList.contains("fury-settings-roomy")');
     await page.evaluate(()=>document.querySelectorAll('dialog[open]').forEach(dialog=>dialog.close()));
@@ -93,9 +94,12 @@ module.exports = async function verifyLauncherOrderOverlay({ page, output }) {
         assert((await order()).length>=10,'The auto-scroll fixture must retain the full field list');
         const first=await grab(0);
         assert.strictEqual(first.field,'name');
-        const bottom=await page.$eval('main',e=>e.getBoundingClientRect().bottom-12);
-        await page.mouse.move(first.x,bottom,{steps:12});
-        await page.waitForFunction('tabStatsEditorLayouts.BEDWARS.at(-1)==="name"',{timeout:5000});
+        // Keep the pointer near the live scroll edge as the page entrance settles.
+        await eventually(async()=>{
+            const bottom=await page.$eval('main',e=>e.getBoundingClientRect().bottom-12);
+            await page.mouse.move(first.x,bottom);
+            assert.strictEqual((await order()).at(-1),'name');
+        },`Tab Stats drag autoscroll at ${width}×${height}`,5000);
         await page.keyboard.press('Escape');await page.mouse.up();
         assert.strictEqual((await order())[0],'name');
         console.log('PASS',width,'drawer and final table column reachable; adjacent/first/last drag, stationary hold, cancellation and keyboard ordering');

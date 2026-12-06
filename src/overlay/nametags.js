@@ -396,10 +396,11 @@ function nametagTagSourceColor(source = '', fallback = '') {
 }
 
 function formatNametagNick(displayMode = 'acronyms') {
-    // Nick is intentionally the one exception to the configurable tag style:
-    // keep the familiar light-red [NICK] marker in every surface and mode.
+    // Keep the familiar light-red [NICK] marker in every surface and mode.
     return `${NAMETAG_NICK_DEFINITION.color}${NAMETAG_NICK_DEFINITION.label}`;
 }
+
+const FRESH_ACCOUNT_MARKER = '§d[FRESH]';
 
 function formatNametagTagValue(value, opts = {}) {
     const mode = normalizeNametagTagDisplayMode(opts.tagDisplayMode, 'acronyms');
@@ -532,8 +533,9 @@ function formatNametagStat(statType, row, opts = {}) {
         case 'wlr': return ratio(stats.wlr, getWlrColor);
         case 'bblr': return ratio(stats.bblr, getKdrColor);
         case 'ws': {
+            if (stats.ws == null || stats.ws === '') return '';
             const ws = Number(stats.ws);
-            if (!Number.isFinite(ws)) return '';
+            if (!Number.isFinite(ws) || ws < 0) return '';
             return `${getWsColor(ws)}${Math.round(ws)}`;
         }
         case 'finals': {
@@ -667,6 +669,7 @@ function buildNametagFields(row, opts = {}) {
         isLikelyBot,
         audience = null,
         isTeammate = false,
+        showFreshMarker = false,
         starBracketsEnabled = true,
         tagDisplayMode = 'acronyms',
         prefixBudget = MAX_TEAM_FIELD,
@@ -706,7 +709,7 @@ function buildNametagFields(row, opts = {}) {
         row,
         { ...statOpts, starBudget: starPrefixBudget }
     );
-    const suffixRaw = formatNametagSlot(
+    const suffixRaw = showFreshMarker ? FRESH_ACCOUNT_MARKER : formatNametagSlot(
         audience.suffix || audience.suffixStat || 'none',
         audience.suffixFallback || audience.suffixFallbackStat || 'none',
         row,
@@ -798,6 +801,7 @@ module.exports = {
     nametagIconForTag,
     nametagTagSourceColor,
     formatNametagNick,
+    FRESH_ACCOUNT_MARKER,
     formatNametagTagValue,
     formatNametagTag,
     nametagPrimaryTagType,

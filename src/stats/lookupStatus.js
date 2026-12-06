@@ -9,7 +9,12 @@ const TRANSIENT_PLAYER_LOOKUP_ERRORS = new Set([
     'mojang_rate_limited',
     'hypixel_api_error',
     'hypixel_rate_limited',
-    'hypixel_all_keys_unavailable'
+    'hypixel_all_keys_unavailable',
+    'aurora_profile_error',
+    'aurora_profile_missing',
+    'mcstats_profile_missing',
+    'mcstats_profile_error',
+    'khadow_profile_unavailable'
 ]);
 
 function isTransientPlayerLookupFailure(data = {}) {
@@ -21,8 +26,13 @@ function isConfirmedPlayerLookupFailure(data = {}) {
     return Boolean(data?.lookupFailed) && !isTransientPlayerLookupFailure(data);
 }
 
+function isAuroraProfileMissing(data) {
+    return data?.lookupErrorType === 'aurora_profile_missing';
+}
+
 module.exports = {
     TRANSIENT_PLAYER_LOOKUP_ERRORS,
     isTransientPlayerLookupFailure,
-    isConfirmedPlayerLookupFailure
+    isConfirmedPlayerLookupFailure,
+    isAuroraProfileMissing
 };

@@ -53,6 +53,7 @@ function createApiKeyCommandHandler(options = {}) {
     const getUrchinRateLimitSnapshot = typeof options.getUrchinRateLimitSnapshot === 'function'
         ? options.getUrchinRateLimitSnapshot
         : () => ({});
+    const getProviderRequestUsage = options.getProviderRequestUsage || (() => null);
     const onKeyChanged = typeof options.onKeyChanged === 'function' ? options.onKeyChanged : () => {};
     const snoozeReminder = options.snoozeHypixelKeyReminder;
     const onReminderChanged = options.onReminderChanged || (() => {});
@@ -79,8 +80,24 @@ function createApiKeyCommandHandler(options = {}) {
             ? `${usage.currentGame} \u00a78(${usage.currentGameMode || 'game'})`
             : `${usage.currentGame} \u00a78(no active game)`;
 
-        const panel = createFeatureStatus({ client, sendChat, title: 'Hypixel API Usage', section: 'system' });
+        const panel = createFeatureStatus({ client, sendChat, title: 'API Usage', section: 'system' });
         panel.open();
+        const session = getProviderRequestUsage();
+        if (session) {
+            const formatProviders = counts => [
+                `Hypixel ${counts.hypixel}`, `Urchin ${counts.urchin}`, `Aurora ${counts.aurora}`,
+                ...(counts.khadow ? [`Khadow ${counts.khadow}`] : []),
+                ...(counts.mcstats ? [`MCStats ${counts.mcstats}`] : [])
+            ].join(' \u00a78| \u00a77');
+            sendChat(client, `\u00a7b\u00a7lThis connection \u00a78\u00bb \u00a77Five-minute windows`);
+            sendChat(client, `\u00a77Current (${formatUsageCountdown(session.elapsedMs)}): \u00a7f${formatProviders(session.current)}`);
+            session.previous.forEach((counts, index) => {
+                const end = index * 5;
+                const label = end === 0 ? 'Previous 5 min' : `Previous window ${index + 1}`;
+                sendChat(client, `\u00a77${label}: \u00a7f${formatProviders(counts)}`);
+            });
+        }
+        sendChat(client, '\u00a7b\u00a7lHypixel API Usage');
         sendChat(client, `\u00a77Last 1 min: \u00a7f${usage.lastMinute} \u00a78| \u00a77Last 5 min: \u00a7f${usage.lastFiveMinutes}`);
         sendChat(client, `\u00a77This game: \u00a7f${gameLabel}`);
         sendChat(client, `\u00a77Local 5m window: \u00a7f${usage.currentWindow.count}\u00a77/\u00a7f${usage.limit} \u00a78(${usage.currentWindow.remaining} left, reset in ${formatUsageCountdown(usage.currentWindow.resetInMs)})`);

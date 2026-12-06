@@ -13,7 +13,7 @@ const PROXY_COMMANDS = [
     '/stats', '/s', '/daily', '/weekly', '/monthly', '/yearly', '/reminder', '/reminders', '/dailyreward',
     '/session', '/ses', '/recap', '/clip', '/recordcheat', '/rc',
     '/profile', '/profiles', '/preset', '/presets',
-    '/info', '/general', '/ping', '/urchin', '/urchinrate', '/hypixelrate', '/sw', '/duels',
+    '/info', '/general', '/ping', '/history', '/name', '/nh', '/urchin', '/urchinrate', '/hypixelrate', '/sw', '/duels',
     '/scan', '/share', '/wdr', '/anticheat', '/scafdetect', '/scaffolddetect',
     '/ol', '/chattrigger', '/chattriggers', '/ctriggers',
     '/chatstats', '/lobbychatstats', '/lf',
@@ -282,8 +282,9 @@ function createProxyTabCompleter(options = {}) {
         const toggleCommands = ['autoskin', 'autostats', 'sharenick', 'announcements', 'showreal', 'nametags'];
         const controllerCommands = [...toggleCommands, 'partyannounce'];
         if (args.length === 2) {
-            return completeFromList(['add', 'party', 'test', 'self', 'status', 'info', 'help', 'notice', ...controllerCommands, ...denickFilterFieldSuggestions()], args[1]);
+            return completeFromList(['add', 'remove', 'party', 'test', 'self', 'status', 'info', 'help', 'notice', ...controllerCommands, ...denickFilterFieldSuggestions()], args[1]);
         }
+        if (sub === 'remove') return args.length === 3 ? completePlayers(args[2] || '') : [];
         if (sub === 'notice') return args.length === 3 ? completeFromList(['on', 'off'], args[2] || '') : [];
         if (sub === 'test') {
             if (args.length === 3) return completeFromList(['finals', 'beds', 'messages', 'clear', 'reset'], args[2] || '');
@@ -598,7 +599,7 @@ function createProxyTabCompleter(options = {}) {
             if (args.length === 3 && args[1].toLowerCase() === 'concurrency') return completeFromList(cmd === '/hypixelrate' ? ['1', '2', '4', '5', '8', '16'] : ['1', '2', '4', '8', '16'], args[2] || '');
             return [];
         }
-        if (['/info', '/general', '/ping', '/urchin', '/denickskin'].includes(cmd)) {
+        if (['/info', '/general', '/ping', '/history', '/name', '/nh', '/urchin', '/denickskin'].includes(cmd)) {
             return args.length === 2 ? completePlayers(args[1] || '') : [];
         }
         if (cmd === '/ol') {
@@ -738,7 +739,7 @@ function createProxyTabCompleter(options = {}) {
             }
             if (sub === 'auto' && args.length === 3) return completeFromList(['on', 'off'], args[2] || '');
             if (sub === 'monthly' && args.length === 3) return completeFromList(['on', 'off'], args[2] || '');
-            if (sub === 'summary' && args.length === 3) return completeFromList(['on', 'off'], args[2] || '');
+            if (sub === 'summary' && args.length === 3) return completeFromList(['on', 'off', 'auto'], args[2] || '');
             if ((sub === 'color' || sub === 'colour') && args.length === 3) return completeFromList(['on', 'off'], args[2] || '');
             if ((sub === 'dest' || sub === 'destination') && args.length === 3) return completeFromList(['party', 'all'], args[2] || '');
             if ((sub === 'style' || sub === 'format') && args.length === 3) return completeFromList(['compact', 'detailed'], args[2] || '');

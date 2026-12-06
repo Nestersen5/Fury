@@ -20,6 +20,7 @@ function node(tag, text, className) {
 }
 function payload() {
     const settings = Object.fromEntries(settingNames.map(name => [name, name === 'candidateMode' ? $(name).value : Number($(name).value)]));
+    if ($('verifyLimit').value === '') delete settings.verifyLimit;
     return { targets: { finals: $('finals').value.trim(), beds: $('beds').value.trim() }, settings,
         force: $('force').checked, budget: Number($('budget').value), names: [...selected] };
 }
@@ -142,9 +143,9 @@ function render() {
     }
     $('trace').textContent = JSON.stringify({ events: report.events, result: report.result }, null, 2);
 }
-function selectRows(predicate) {
+function selectRows(predicate, rows = report?.rows || []) {
     selected.clear();
-    for (const row of report?.rows || []) if (predicate(row)) selected.add(row.name.toLowerCase());
+    for (const row of rows) if (predicate(row)) selected.add(row.name.toLowerCase());
     if (report) render();
 }
 $('fetch').addEventListener('click', () => { selected.clear(); perform('fetch', 'Fetching Aurora lists. No Hypixel verification will be sent.'); });
@@ -155,17 +156,20 @@ $('load-player').addEventListener('click', () => perform('player', 'Fetching thi
 $('folder').addEventListener('click', () => perform('folder', 'Choosing a Fury data folder…', {}));
 $('export').addEventListener('click', () => perform('export', 'Saving report…', report));
 $('defaults').addEventListener('click', () => {
-    for (const name of settingNames) $(name).value = defaults?.[name] ?? '';
+    for (const name of settingNames) $(name).value = name === 'verifyLimit' ? '' : defaults?.[name] ?? '';
     status('Current proxy rules restored in this inspector. Click Re-analyze to apply; no requests sent.');
 });
 $('select-all').addEventListener('click', () => selectRows(() => true));
 $('select-none').addEventListener('click', () => selectRows(() => false));
 $('aurora-reference').addEventListener('change', render);
 $('select-considered').addEventListener('click', () => {
+    if (!report) return;
     let remaining = Number($('budget').value);
-    selectRows(row => row.considered && row.position <= Number($('verifyLimit').value) && !row.profile && remaining-- > 0);
+    const limit = $('verifyLimit').value === '' ? report.settings.verifyLimit : Number($('verifyLimit').value);
+    const ordered = report.rows.filter(row => row.considered).sort((a, b) => a.position - b.position);
+    selectRows(row => row.position <= limit && !row.profile && remaining-- > 0, ordered);
 });
 perform('info', 'Reading local configuration…', {}).then(() => {
-    for (const name of settingNames) if (defaults?.[name] !== undefined) $(name).value = defaults[name];
+    for (const name of settingNames) if (name !== 'verifyLimit' && defaults?.[name] !== undefined) $(name).value = defaults[name];
     status('Ready. No API requests sent. Load a player or enter counts, then fetch Aurora lists.');
 });

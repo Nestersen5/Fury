@@ -239,7 +239,13 @@ function createDenickHistory({ historyFile, writeJsonOffThread, saveDelayMs = 75
             : store.players.find(player => String(player.realIGN).toLowerCase() === realKey
                 && player.nicks.some(nick => String(nick).toLowerCase() === nickKey));
         if (!player || !player.nicks.some(nick => String(nick).toLowerCase() === nickKey)) return { removed: false, reason: 'not_found' };
+        return removePlayerNick(store, player, nickRaw);
+    }
+
+    function removePlayerNick(store, player, nickRaw) {
         if (denickHistoryFileCache.failedStamp) throw new Error('Saved nick history could not be read.');
+        const realKey = String(player.realIGN).toLowerCase();
+        const nickKey = String(nickRaw).trim().toLowerCase();
         const previous = store.byNick.get(nickKey);
         identityVersions.set(player, (identityVersions.get(player) || 0) + 1);
         player.nicks = player.nicks.filter(nick => String(nick).toLowerCase() !== nickKey);
@@ -256,6 +262,26 @@ function createDenickHistory({ historyFile, writeJsonOffThread, saveDelayMs = 75
         store.updatePlayer(player);
         changed(store, nickRaw, previous, 'remove');
         return { removed: true, removedPlayer: !player.nicks.length, realIGN: player.realIGN, nick: nickRaw, remainingNicks: player.nicks.length };
+    }
+
+    function removeDenickMatches(name) {
+        const key = String(name || '').trim().toLowerCase();
+        if (!key) return 0;
+        const store = loadDenickHistoryStore();
+        if (denickHistoryFileCache.failedStamp) throw new Error('Saved nick history could not be read.');
+        const nicknameMatches = [];
+        const realNameMatches = [];
+        for (const player of store.players) {
+            const realNameMatchesKey = player.realIGN.toLowerCase() === key;
+            for (const nick of player.nicks) {
+                if (nick.toLowerCase() === key) nicknameMatches.push({ player, nick });
+                if (realNameMatchesKey) realNameMatches.push({ player, nick });
+            }
+        }
+        // Prefer a nickname on collision so one nick cannot wipe another player's list.
+        const matches = nicknameMatches.length ? nicknameMatches : realNameMatches;
+        for (const { player, nick } of matches) removePlayerNick(store, player, nick);
+        return matches.length;
     }
 
     function identityVersion(player) { return identityVersions.get(player) || 0; }
@@ -364,7 +390,7 @@ function createDenickHistory({ historyFile, writeJsonOffThread, saveDelayMs = 75
         }
     }
     function subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }
-    return { loadDenickHistoryStore, findKnownDenickByNick, appendDenickHistory, removeDenickMapping, denickHistoryFileCache,
+    return { loadDenickHistoryStore, findKnownDenickByNick, appendDenickHistory, removeDenickMapping, removeDenickMatches, denickHistoryFileCache,
         findPendingDenickByNick, identityVersion, updateIdentity, observeAccountProfile, flush, subscribe };
 }
 

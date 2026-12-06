@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { hash } = require('node:crypto');
 
 function normalizeUuid(value) {
     const uuid = String(value || '').replace(/-/g, '').toLowerCase();
@@ -35,6 +36,33 @@ function sessionBelongsToAccount(session, account) {
     // a different recorded UUID (Minecraft names can be transferred).
     return Boolean(owner && viewed && !owner.uuid && owner.name
         && owner.name.toLowerCase() === viewed.name.toLowerCase());
+}
+
+function createSessionAccountReader(file, readFile = fs.readFileSync) {
+    let cached = null;
+    return function readSessionAccounts() {
+        let raw, digest;
+        try {
+            // Read the current contents even for same-size edits and file
+            // replacements. Keep only the digest and distinct account rows.
+            const bytes = readFile(file);
+            digest = hash('sha256', bytes);
+            if (cached?.digest === digest) return cached.accounts;
+            raw = JSON.parse(bytes.toString('utf8'));
+        } catch {
+            cached = null;
+            return [];
+        }
+        const sessions = Array.isArray(raw?.sessions) ? raw.sessions : Array.isArray(raw) ? raw : [];
+        const identities = new Map();
+        for (const session of sessions) {
+            const account = normalizeAccount(session);
+            if (account) identities.set(account.key, account);
+        }
+        const accounts = [...identities.values()];
+        cached = { digest, accounts };
+        return accounts;
+    };
 }
 
 function buildAccountCatalog({ authAccounts = [], sessions = [], remembered = null } = {}) {
@@ -106,4 +134,4 @@ function createViewedAccountStore(file) {
     return { read, select, resolve, clear };
 }
 
-module.exports = { normalizeUuid, normalizeAccount, sameAccount, sessionBelongsToAccount, buildAccountCatalog, createViewedAccountStore };
+module.exports = { normalizeUuid, normalizeAccount, sameAccount, sessionBelongsToAccount, createSessionAccountReader, buildAccountCatalog, createViewedAccountStore };

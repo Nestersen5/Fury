@@ -60,11 +60,13 @@ async function run() {
             f.getPlayerData('example', { includeErrors: true }),
             f.getPlayerData('Example', { includeErrors: true, includeStatus: true, urchinOverride: { ok: true, tag: 'batch' } })
         ]).then(value => { resolved = true; return value; });
+        const identity = f.resolveAccountUuid('Example');
         await f.clock.until(500);
         assert.equal(resolved, false);
         assert.equal(f.calls.hypixel.length, 1);
         await f.clock.until(1100);
         const results = await consumers;
+        assert.equal(await identity, uuid, 'UUID-only commands share the identity request with stats.');
         assert(results.every(result => result.data?.player && !result.error));
         assert.equal(f.calls.mojang.length, 1);
         assert.equal(f.calls.hypixel.length, 2);
@@ -114,7 +116,7 @@ async function run() {
             await f.clock.until(6000);
             const answer = await failed;
             assert.equal(answer.errorType, expected);
-            assert.equal(f.calls.mojang.length, status === 429 ? 2 : 3);
+            assert.equal(f.calls.mojang.length, 3);
             assert.equal(f.calls.hypixel.length, 0);
             assert(isTransientPlayerLookupFailure({ lookupFailed: true, lookupErrorType: answer.errorType }));
         }
@@ -128,18 +130,33 @@ async function run() {
         quotaError.response.data.cause = 'API key request limit reached';
         assert.equal(f.helpers.classifyPlayerLookupError(quotaError).errorType, 'hypixel_rate_limited');
 
-        // One Mojang 429 also pauses new names, respecting a later reset extension.
+        // When both official endpoints return 429, new names honor their
+        // cooldowns; they can recover as soon as either route becomes ready.
         f = fixture({ mojang: async (url, options, n) => { if (n <= 2) throw httpError(429, { 'retry-after': '2' }); return { data: { id: uuid } }; } });
         const limited1 = f.getPlayerData('Example', { includeErrors: true });
         await f.clock.until(500);
         const limited2 = f.getPlayerData('Another', { includeErrors: true });
         await f.clock.until(2000);
-        assert.equal(f.calls.mojang.length, 1);
+        assert.equal(f.calls.mojang.length, 2);
         await f.clock.until(4500);
-        assert.equal(f.calls.mojang.length, 2, 'Other names must honor the extended provider cooldown.');
+        assert.equal(f.calls.mojang.length, 4);
+        assert(f.calls.mojang.slice(2).every(call => call.at >= 1002350), 'Neither name may bypass an endpoint cooldown.');
         await f.clock.until(6000);
-        assert.equal((await limited1).errorType, 'mojang_rate_limited', 'One retry cannot bypass a second 429.');
+        assert((await limited1).data.player);
         assert((await limited2).data.player);
+
+        // A UUID-only command needs no Hypixel key and requests no stats,
+        // tags or ping. It uses the same fallback, validation and UUID cache.
+        f = fixture({ getKey: () => '', mojang: async (url, options, n) => {
+            if (n === 1) throw httpError(429);
+            return { data: { id: uuid } };
+        } });
+        const commandIdentity = f.resolveAccountUuid('Example');
+        await f.clock.until(1000);
+        assert.equal(await commandIdentity, uuid);
+        assert.equal(await f.resolveAccountUuid('Example'), uuid);
+        assert.equal(f.calls.mojang.length, 2);
+        assert.equal(f.calls.hypixel.length + f.calls.urchin + f.calls.ping, 0);
 
         // The real Hypixel scheduler holds queued requests during a server cooldown.
         const api = apiFixture();
@@ -200,6 +217,25 @@ async function run() {
         releaseOld(playerResponse()); await late;
         assert.equal(f.globalCache.get('example').data.player.stats.Bedwars.wins_bedwars, 20);
 
+        // Sharing an identity request must not join a cancelled game's work
+        // or let its late UUID replace the new game's verified identity.
+        scope = new AbortController();
+        let releaseIdentity;
+        const replacementUuid = 'b'.repeat(32);
+        f = fixture({ getRetrySignal: () => scope.signal, mojang: async (url, options, n) => {
+            if (n === 1) return new Promise(resolve => { releaseIdentity = resolve; });
+            return { data: { id: replacementUuid } };
+        } });
+        const oldIdentity = f.resolveAccountUuid('Example').catch(error => error);
+        await flush();
+        scope.abort(); scope = new AbortController();
+        assert.equal(await f.resolveAccountUuid('Example'), replacementUuid);
+        releaseIdentity({ data: { id: uuid, name: 'Example' } });
+        assert.equal((await oldIdentity).code, 'STATS_LOOKUP_CANCELLED');
+        await flush();
+        assert.equal(await f.resolveAccountUuid('Example'), replacementUuid);
+        assert.equal(f.calls.mojang.length, 2);
+
         // Shutdown and a changed API key stop further recovery, without new network work.
         let key = 'test-key';
         f = fixture({ getKey: () => key, hypixel: async () => { throw timeout(); } });
@@ -221,6 +257,29 @@ async function run() {
             assert(from >= 0 && to > from);
             return source.slice(from, to);
         };
+        // Exercise the production helper used by /ping, /urchin and tags:
+        // only a definitive miss is reported as a missing player.
+        const commandErrors = [], commandClient = {};
+        let commandFailure;
+        const commandContext = vm.createContext({
+            resolveAccountUuid: async () => { if (commandFailure) throw commandFailure; return uuid; },
+            classifyPlayerLookupError: f.helpers.classifyPlayerLookupError,
+            sendPlayerLookupError: (client, name, error) => {
+                assert.equal(client, commandClient); assert.equal(name, 'Example'); commandErrors.push(error);
+            }
+        });
+        vm.runInContext(extract('async function resolveUuid(', '\nfunction parseAddTagBoolean('), commandContext);
+        assert.equal(await commandContext.resolveUuid('Example', commandClient), uuid);
+        for (const [error, expected] of [[httpError(429), 'mojang_rate_limited'], [httpError(503), 'mojang_api_error'],
+            [timeout(), 'mojang_api_error'], [httpError(404), 'player_not_found']]) {
+            commandFailure = error;
+            assert.equal(await commandContext.resolveUuid('Example', commandClient), null);
+            assert.equal(commandErrors.at(-1).errorType, expected);
+        }
+        commandFailure = Object.assign(Error('Cancelled'), { code: 'STATS_LOOKUP_CANCELLED' });
+        assert.equal(await commandContext.resolveUuid('Example', commandClient), null);
+        assert.equal(commandErrors.length, 4, 'Cancelled commands emit no late lookup errors.');
+
         const good = { data: playerResponse().data };
         const failed = { data: { player: { uuid }, lookupFailed: true, lookupErrorType: 'mojang_api_error' } };
         let current = failed, rendered, retryCount = 0;

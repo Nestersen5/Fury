@@ -15,6 +15,7 @@
 // many sessions accumulate.
 
 const { JsonFileCache } = require('../storage/json_file_cache.js');
+const { readPublicationStamp } = require('../storage/filePublication.js');
 const { diffSessionSnapshots, snapshotRegressed, gamePresent, SNAPSHOT_GAMES } = require('./sessionSnapshot.js');
 const { hasCardStatMovement, pruneEmptyModeStats } = require('./cardStatsPolicy');
 const { dedupeGameEvents, MAX_GAME_EVENTS } = require('./gameEvents.js');
@@ -288,6 +289,9 @@ function normalizeStore(raw, maxSessions, maxGames) {
 function createSessionStore({
     sessionFile,
     writeJsonOffThread,
+    writeSessionSnapshot,
+    projectSessionHistory,
+    readSessionBatch,
     now = Date.now,
     maxSessions = DEFAULT_MAX_SESSIONS,
     maxGamesPerSession = DEFAULT_MAX_GAMES_PER_SESSION,
@@ -320,6 +324,35 @@ function createSessionStore({
     // tell whether anything it built from the store is still current.
     let revision = 0;
     let loadedStore = null;
+    // The writer starts from the same disk publication. Thereafter it receives
+    // only changed rows and their order, including changes made before a save.
+    let mirrorSource = null;
+    let sessionKeys = new WeakMap();
+    let nextSessionKey = 0;
+    const changedSessions = new Set();
+    let refreshing = null;
+    let loadingStopped = false;
+    let loadedSessionLimit = null;
+
+    function sessionKey(session) {
+        let key = sessionKeys.get(session);
+        if (key === undefined) {
+            key = nextSessionKey++;
+            sessionKeys.set(session, key);
+        }
+        return key;
+    }
+
+    function workerSnapshot(store) {
+        const keys = store.sessions.map(sessionKey);
+        const retained = new Set(keys);
+        const changes = [];
+        for (const session of changedSessions) {
+            const key = sessionKey(session);
+            if (retained.has(key)) changes.push([key, session]);
+        }
+        return { source: mirrorSource, keys, changes };
+    }
 
     function maxSessionCount() {
         const dynamic = typeof getMaxSessions === 'function' ? Number(getMaxSessions()) : NaN;
@@ -328,15 +361,79 @@ function createSessionStore({
         return Math.max(1, Math.min(1000, Math.round(value) || DEFAULT_MAX_SESSIONS));
     }
 
+    function refreshFromDisk() {
+        if (!readSessionBatch || loadingStopped || dirty || pendingWrite) return;
+        if (refreshing) return refreshing;
+        if (cache.hasValue && Date.now() < cache.nextCheckAt) return;
+        cache.nextCheckAt = Date.now() + cache.checkIntervalMs;
+        let stamp;
+        try {
+            stamp = readPublicationStamp(sessionFile);
+        } catch (error) {
+            if (!cache.hasValue) cache.set(cache.fallback());
+            logger.error?.('[Session] Could not check history:', error.message);
+            return;
+        }
+        if (cache.hasValue && (stamp === cache.stamp || stamp === cache.failedStamp)) return;
+        if (stamp === 'missing') {
+            cache.set(cache.fallback(), { stamp });
+            return;
+        }
+
+        const source = { stamp, maxSessions: maxSessionCount(), maxGames: maxGamesPerSession };
+        const acceptedRevision = revision;
+        const canAdopt = () => !loadingStopped && !dirty && !pendingWrite && acceptedRevision === revision;
+        refreshing = (async () => {
+            const sessions = [];
+            let cursor = { index: 0, offset: 0 };
+            while (cursor && canAdopt()) {
+                const { batch, next } = await readSessionBatch(sessionFile, source, cursor);
+                for (const { session, games } of batch) {
+                    if (session) sessions.push({ ...session, games });
+                    else sessions.at(-1).games.push(...games);
+                }
+                cursor = next;
+            }
+            if (!cursor && canAdopt() && readPublicationStamp(sessionFile) === stamp) {
+                loadedSessionLimit = source.maxSessions;
+                cache.set({ version: STORE_VERSION, sessions }, { stamp });
+            } else if (!cache.hasValue && !loadingStopped) {
+                cache.set(cache.fallback());
+                cache.nextCheckAt = 0;
+            }
+        })().catch(error => {
+            if (loadingStopped) return;
+            if (!cache.hasValue) cache.set(cache.fallback());
+            cache.failedStamp = stamp;
+            logger.error?.('[Session] Could not load history:', error.message);
+        }).finally(() => { refreshing = null; });
+        return refreshing;
+    }
+
     function load() {
         // Dirty memory owns accepted mutations. A published older snapshot is
         // not an external edit allowed to replace them. Resume disk reloads
         // once the accepted generation and its acknowledgement have settled.
-        const store = (dirty || pendingWrite) && cache.hasValue ? cache.value : cache.get();
+        if (readSessionBatch) refreshFromDisk();
+        const useCachedValue = readSessionBatch || ((dirty || pendingWrite) && cache.hasValue);
+        const store = useCachedValue ? cache.value : cache.get();
         if (store !== loadedStore) {
             loadedStore = store;
             revision += 1;
             lastPublication = null;
+            if (writeSessionSnapshot) {
+                sessionKeys = new WeakMap();
+                nextSessionKey = 0;
+                changedSessions.clear();
+                store.sessions.forEach(sessionKey);
+                mirrorSource = {
+                    generation: revision,
+                    stamp: cache.stamp,
+                    maxSessions: loadedSessionLimit ?? maxSessionCount(),
+                    maxGames: maxGamesPerSession
+                };
+                for (const session of transientSessions.values()) changedSessions.add(session);
+            }
         }
         if (!transientSessions.size) return store;
         // An atomic write changes the cache stamp. Reloading the smaller disk
@@ -364,26 +461,28 @@ function createSessionStore({
             if (dirty && !cache.isCurrentPublication()) {
                 throw new Error('Session history changed externally while local changes were pending. Save refused; local changes remain only in memory.');
             }
-            // Empty live starts remain in memory for tracking, not on disk.
-            // Pending API verification is durable so delayed stats can recover.
-            const sessions = store.sessions.filter(session => !shouldDiscardCompletedSession(session, summarizeSession(session)));
-            const persistedIds = new Set(sessions.map(session => session.id));
-            transientSessions.clear();
-            for (const session of store.sessions) {
-                if (!session.endedAt && !persistedIds.has(session.id)) transientSessions.set(session.id, session);
-            }
             const acceptedRevision = revision;
+            const sentChanges = writeSessionSnapshot ? Array.from(changedSessions) : [];
             let complete;
             const operation = new Promise(resolve => { complete = resolve; });
             pendingWrite = operation;
             dirty = false;
             let acknowledged = false;
-            const acknowledge = (error, publication) => {
+            const acknowledge = (error, publication, transientKeys) => {
                 if (acknowledged) return;
                 acknowledged = true;
                 try {
                     if (error) throw new Error('Session history persistence failed.');
                     cache.markWritten(publication);
+                    if (transientKeys) {
+                        const omitted = new Set(transientKeys);
+                        transientSessions.clear();
+                        for (const session of store.sessions) {
+                            if (!session.endedAt && omitted.has(sessionKey(session))) {
+                                transientSessions.set(session.id, session);
+                            }
+                        }
+                    }
                     lastPublication = publication;
                     persistedRevision = acceptedRevision;
                 } catch (error) {
@@ -394,7 +493,15 @@ function createSessionStore({
                 complete();
             };
             try {
-                writeJsonOffThread(sessionFile, { ...store, sessions }, 'SessionStore', acknowledge, { publication: true });
+                if (writeSessionSnapshot) {
+                    writeSessionSnapshot(sessionFile, workerSnapshot(store), cache.stamp, acknowledge);
+                } else {
+                    const { sessions, transient } = prepareSessionPublication(store.sessions);
+                    transientSessions.clear();
+                    for (const session of transient) transientSessions.set(session.id, session);
+                    writeJsonOffThread(sessionFile, { ...store, sessions }, 'SessionStore', acknowledge, { publication: true });
+                }
+                for (const session of sentChanges) changedSessions.delete(session);
             } catch (error) { acknowledge(error); }
             await operation;
             if (pendingWrite === operation) pendingWrite = null;
@@ -426,7 +533,8 @@ function createSessionStore({
         if (typeof saveTimer.unref === 'function') saveTimer.unref();
     }
 
-    function commit(store) {
+    function commit(store, changed) {
+        if (writeSessionSnapshot && changed) changedSessions.add(changed);
         dirty = true;
         const limit = maxSessionCount();
         if (Number.isFinite(limit)) {
@@ -500,7 +608,7 @@ function createSessionStore({
             games: []
         };
         store.sessions.push(session);
-        commit(store);
+        commit(store, session);
         return session;
     }
 
@@ -511,7 +619,7 @@ function createSessionStore({
         session.latest = snapshot || session.latest;
         session.lastSeen = Number(snapshot?.at) || now();
         if (snapshot?.name) session.name = snapshot.name;
-        commit(store);
+        commit(store, session);
         return session;
     }
 
@@ -525,7 +633,7 @@ function createSessionStore({
         session.latest = snapshot;
         session.reconciliationBaseline = reconciliationBaseline(snapshot);
         session.lastSeen = Math.max(session.lastSeen, Number(snapshot.at) || now());
-        commit(data); return session;
+        commit(data, session); return session;
     }
 
     function updateLocalTracking(sessionId, tracking, at = now()) {
@@ -533,7 +641,7 @@ function createSessionStore({
         if (!session || session.endedAt || session.trackingSource !== 'local') return null;
         session.localTracking = require('./localTracking').normalizeLocal(tracking);
         session.lastSeen = Math.max(session.lastSeen, Number(at) || now());
-        commit(store);
+        commit(store, session);
         return session;
     }
 
@@ -542,14 +650,14 @@ function createSessionStore({
         if (!session || session.endedAt) return null;
         session.liveGame = normalizeLiveGame(game);
         session.lastSeen = Math.max(session.lastSeen, now());
-        commit(data); return session;
+        commit(data, session); return session;
     }
 
     function updateApiTotals(sessionId, totals) {
         const data = load(), session = data.sessions.find(item => item.id === sessionId);
         if (!session) return null;
         session.apiTotals = normalizeApiTotals({ ...session.apiTotals, ...totals });
-        commit(data); return session;
+        commit(data, session); return session;
     }
 
     function updateApiBoundary(sessionId, mode, snapshot) {
@@ -562,7 +670,7 @@ function createSessionStore({
             session.apiBaselines ||= {};
             session.apiBaselines[mode] ||= reconciliationBaseline(snapshot);
         }
-        commit(data); return session;
+        commit(data, session); return session;
     }
 
     function updateGameObservation(sessionId, gameId, observed, events = []) {
@@ -608,7 +716,7 @@ function createSessionStore({
             session.games = [];
         }
         session.lastSeen = Math.max(session.lastSeen, Number(snapshot?.at) || now());
-        commit(store);
+        commit(store, session);
         return session;
     }
 
@@ -623,7 +731,7 @@ function createSessionStore({
         if (session.games.length > maxGamesPerSession) archiveObservedGames(session, session.games.slice(0, -maxGamesPerSession));
         session.games = session.games.slice(-maxGamesPerSession);
         session.lastSeen = Math.max(session.lastSeen, game.at);
-        commit(store);
+        commit(store, session);
         return game;
     }
 
@@ -639,7 +747,7 @@ function createSessionStore({
         if (session.endedAt && shouldDiscardCompletedSession(session, session.summary)) {
             store.sessions = store.sessions.filter(item => item.id !== sessionId);
         }
-        commit(store);
+        commit(store, session);
         return updated;
     }
 
@@ -692,7 +800,7 @@ function createSessionStore({
         session.liveGame = null;
         session.baseline = null;
         session.latest = null;
-        commit(store);
+        commit(store, session);
         return session;
     }
 
@@ -721,6 +829,7 @@ function createSessionStore({
             session.endedAt = session.lastSeen || stamp;
             session.baseline = null;
             session.latest = null;
+            if (writeSessionSnapshot) changedSessions.add(session);
         });
         if (discarded.size) store.sessions = store.sessions.filter(session => !discarded.has(session.id));
         commit(store);
@@ -751,6 +860,7 @@ function createSessionStore({
             session.endedAt = session.lastSeen;
             session.baseline = null;
             session.latest = null;
+            if (writeSessionSnapshot) changedSessions.add(session);
         });
         if (discarded.size) store.sessions = store.sessions.filter(session => !discarded.has(session.id));
         commit(store);
@@ -760,15 +870,12 @@ function createSessionStore({
     // Newest first. Every entry carries a usable delta whether it is the live
     // session (computed from snapshots) or a closed one (stored summary).
     function getHistory(uuid = null) {
-        return getSessions(uuid)
-            .slice()
-            .sort((a, b) => b.startedAt - a.startedAt)
-            .map(session => ({
-                session,
-                delta: sessionDeltaFor(session),
-                active: !session.endedAt
-            }))
-            .filter(entry => Boolean(entry.delta));
+        return sessionHistoryEntries(getSessions(uuid));
+    }
+
+    function getWorkerHistory(options) {
+        const store = load();
+        return projectSessionHistory(sessionFile, workerSnapshot(store), revision, options);
     }
 
     function getSessions(uuid = null) {
@@ -836,12 +943,30 @@ function createSessionStore({
         closeStaleSessions,
         closeExpiredSessions,
         getHistory,
+        getWorkerHistory,
+        refreshFromDisk,
+        stopLoading: () => { loadingStopped = true; },
         getSessions,
         getLastGame,
         removeSession,
         clear,
         cache
     };
+}
+
+function sessionHistoryEntries(sessions) {
+    return sessions.slice()
+        .sort((a, b) => b.startedAt - a.startedAt)
+        .map(session => ({ session, delta: sessionDeltaFor(session), active: !session.endedAt }))
+        .filter(entry => Boolean(entry.delta));
+}
+
+function prepareSessionPublication(rows) {
+    const sessions = rows.filter(session => !shouldDiscardCompletedSession(session, summarizeSession(session)));
+    const persistedIds = new Set(sessions.map(session => session.id));
+    // Keep empty live starts in memory. Pending API verification is durable.
+    const transient = rows.filter(session => !session.endedAt && !persistedIds.has(session.id));
+    return { sessions, transient };
 }
 
 module.exports = {
@@ -854,6 +979,8 @@ module.exports = {
     recoverSessionSummary,
     sessionHasCardStats,
     sessionDeltaFor,
+    sessionHistoryEntries,
+    prepareSessionPublication,
     hasPositiveStatGain,
     sessionHasPositiveStatGain,
     shouldDiscardCompletedSession,

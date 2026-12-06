@@ -6,14 +6,22 @@
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const vm = require('vm');
-const { createDenickCommands, parseStatCount } = require('../../src/denick/commands');
+const { createDenickCommands, parseStatCount, AUTO_DENICK_SINGLE_STAT_VERIFY_LIMIT } = require('../../src/denick/commands');
+const { DENICK_KILL_MESSAGE_NAMES } = require('../../src/denick/api');
+const { createKillMessages } = require('../../src/cosmetics/killMessages');
+const { createActiveCosmetics } = require('../../src/cosmetics/activeCosmetics');
 const { createDenickTracker } = require('../../src/net/session/denickTracking');
 const { getBedwarsScanStats, formatAutoDenickMatch, formatAutoDenickPossibleMatches, formatAutoDenickNotice } = require('../../src/stats/scanLine');
+const { formatInt } = require('../../src/stats/format');
 const { stripAnsi, extractText } = require('../../features/minecraft_chat');
 const { createOverlayTagBuilder } = require('../../src/overlay/tags');
 const { buildOverlayTagComponents } = require('../../src/overlay/chat_overlay_annotation');
 const { isUrchinRequestFailed, shortUrchinStatusLabel, urchinStatusMessage } = require('../../src/stats/urchin');
 const { buildOverlayTags } = createOverlayTagBuilder({ compactTagName: String });
+const { canonicalKillMessageNameFromApiId } = createKillMessages({
+    stripAnsi, getDenickKillMessageNames: () => DENICK_KILL_MESSAGE_NAMES
+});
+const { extractActiveBedwarsCosmetics } = createActiveCosmetics({ canonicalKillMessageNameFromApiId });
 
 const source = fs.readFileSync(require.resolve('../../proxy.js'), 'utf8');
 const start = source.indexOf('        function isAutoDenickAlreadyResolved(');
@@ -33,8 +41,8 @@ const player = (finals = 1000, beds = 500) => ({ data: { player: {
 const candidate = (name = 'RealPlayer') => ({ name, displayName: name, finals: 1000, beds: 500, scanStats: getBedwarsScanStats(player().data.player) });
 const match = () => ({ complete: true, candidates: [candidate()] });
 
-function lookupHarness({ lists = { finals: ['realplayer'], beds: ['realplayer'] }, profiles = {}, response, lookup, parsed, cosmetics = [] } = {}) {
-    const requests = [], verified = [], messages = [];
+function lookupHarness({ lists = { finals: ['realplayer'], beds: ['realplayer'] }, profiles = {}, response, lookup, parsed, cosmetics = [], hypixelConfigured = true } = {}) {
+    const requests = [], verified = [], messages = [], rawMessages = [];
     const commands = createDenickCommands({
         axios: { get: async (url, options) => {
             requests.push({ url, options });
@@ -43,17 +51,19 @@ function lookupHarness({ lists = { finals: ['realplayer'], beds: ['realplayer'] 
             const stat = url.includes('/finals?') ? 'finals' : 'beds';
             return { data: { success: true, data: (lists[stat] || []).map(entry => typeof entry === 'string' ? { name: entry } : entry) } };
         } },
-        sendChat: (_, message) => messages.push(extractText(message)), getKeys: () => ({ aurora: 'fixture' }), hasHypixelApiKeyConfigured: () => true,
+        sendChat: (_, message) => { rawMessages.push(message); messages.push(extractText(message)); },
+        getKeys: () => ({ aurora: 'fixture' }), hasHypixelApiKeyConfigured: () => hypixelConfigured,
         cosmeticSearchApiUrl: 'http://fixture.invalid', getCosmeticSearchToken: () => '',
-        denickRange: 200, formatInt: String,
+        denickRange: 200, formatInt,
         getPlayerData: async (name, options) => {
             verified.push({ name, options });
-            return lookup ? lookup(name) : (Object.hasOwn(profiles, name) ? profiles[name] : player());
+            return lookup ? lookup(name, options) : (Object.hasOwn(profiles, name) ? profiles[name] : player());
         },
         getRealNameFromSkin: () => null, isMinecraftUsername: () => true,
+        extractActiveBedwarsCosmetics,
         appendDenickHistory: () => {}, parseDenickFilters: () => parsed || ({})
     });
-    return { find: commands.findDenickCandidatesByStats, handle: commands.handleDenick, requests, verified, messages };
+    return { find: commands.findDenickCandidatesByStats, handle: commands.handleDenick, requests, verified, messages, rawMessages };
 }
 
 function harness({ find = async () => match(), local = true, detected = true, realAnnouncements = false, profileLookup = async () => player() } = {}) {
@@ -69,14 +79,18 @@ function harness({ find = async () => match(), local = true, detected = true, re
         Date: { now: () => now }, client: { username: 'Self' }, gameRoster: new Set(['HiddenNick']),
         setTimeout: (callback, delay) => { const id = ++nextTimer; timers.set(id, { callback, at: now + delay }); return id; },
         clearTimeout: id => timers.delete(id),
-        nickKey: name => name.toLowerCase(), parseStatCount, stripAnsi, getBedwarsScanStats, formatAutoDenickMatch,
+        nickKey: name => name.toLowerCase(), parseStatCount, AUTO_DENICK_SINGLE_STAT_VERIFY_LIMIT, stripAnsi, getBedwarsScanStats, formatAutoDenickMatch,
         formatAutoDenickPossibleMatches, formatAutoDenickNotice,
+        extractActiveBedwarsCosmetics,
         buildOverlayTags, buildOverlayTagComponents, isUrchinRequestFailed, shortUrchinStatusLabel, urchinStatusMessage,
         isOwnPlayerName: name => name === 'Self', isSameTeamAsClient: name => teammates.has(name),
         isDetectedNickedPlayer: name => detectedNames.has(name.toLowerCase()),
         isAutoDenickEligibleActor: name => context.gameActive && context.currentGamemode === 'BEDWARS' && name !== 'Self' && !teammates.has(name),
         markNickedPlayer: name => detectedNames.add(name.toLowerCase()),
         getPlayerDataWithNickDetection: async () => ({ data: { isNicked: true } }),
+        getStatsProfileForRosterPlayer: (...args) => context.getPlayerDataWithNickDetection(...args),
+        hasHypixelApiKeyConfigured: () => true,
+        hasUsableHypixelStatsKey: () => true,
         sendChat: (_, message) => { rawMessages.push(message); messages.push(extractText(message)); },
         findDenickCandidatesByStats: async (targets, options) => { queries.push({ targets, options }); return find(targets, options); },
         appendDenickHistory: entry => saved.push(entry), rememberCurrentGameDenickNames: () => {},
@@ -104,4 +118,4 @@ function harness({ find = async () => match(), local = true, detected = true, re
     return { context, tracker, teammates, timers, messages, rawMessages, queries, saved, announced, updates, cosmetics, partyAnnounced, record, advance };
 }
 
-module.exports = { flush, deferred, player, candidate, match, lookupHarness, harness };
+module.exports = { flush, deferred, player, candidate, match, lookupHarness, harness, extractActiveBedwarsCosmetics };

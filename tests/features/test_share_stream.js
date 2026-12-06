@@ -109,6 +109,7 @@ function namesFrom(messages) {
 
     for (const gameMode of ['BEDWARS', 'SKYWARS']) await scanStreamsBeforeCompletion(gameMode);
     await scanStreamsBeforeCompletion('BEDWARS', true);
+    await scanStreamsBeforeCompletion('BEDWARS', false, true);
     await monthlyPreferenceStreams();
     await starsOnlyShares();
     console.log('test_share_stream.js passed');
@@ -132,7 +133,7 @@ async function starsOnlyShares() {
         const done = stream.end();
         await clock.until(1000); await done;
         await b.broadcast({});
-        const expected = `/pc [RED] [1200✫] StarPlayer${fancy ? ' ✔' : ''}`;
+        const expected = `/pc [RED] [1200✫] StarPlayer${fancy ? ' ✔ | FKDR 6.70' : ': FKDR: 6.70'}`;
         assert.deepStrictEqual(messages, [expected, expected], 'Automatic and manual individual sharing choose the same triggering stat');
         assert.strictEqual(monthlyFetches, 0, 'Stars-only messages must not request unused monthly FKDR');
         const { extractText } = require('../../features/minecraft_chat');
@@ -174,7 +175,7 @@ async function monthlyPreferenceStreams() {
     assert(!messages[2].message.includes('MFKDR'), 'a reply already in flight also respects turning the display off');
 }
 
-async function scanStreamsBeforeCompletion(gameMode, summary = false) {
+async function scanStreamsBeforeCompletion(gameMode, summary = false, autoMethod = false) {
     // Run the real scan and broadcaster together. One unfinished player holds
     // the whole BLUE team open; virtual time checks actual send timing.
     const { clock } = fixture();
@@ -186,7 +187,7 @@ async function scanStreamsBeforeCompletion(gameMode, summary = false) {
     }, { filename });
     const messages = [], localLines = [];
     const broadcaster = module.exports.createShareTagsBroadcaster({
-        state: baseState({ shareTagsTeamSummary: summary }), sendChat() {}, getLocalUsername: () => 'Self',
+        state: baseState({ shareTagsTeamSummary: summary, shareTagsAutoMethod: autoMethod }), sendChat() {}, getLocalUsername: () => 'Self',
         getHypixelClient: () => ({}),
         sendHypixelCommand: async (message, options) => {
             messages.push({ message, at: clock.now, options });
@@ -225,7 +226,9 @@ async function scanStreamsBeforeCompletion(gameMode, summary = false) {
         gameActive: true, gameMode, gameRoster: new Set(names), shareStream: stream
     });
     await clock.until(1000);
-    if (summary) {
+    if (autoMethod) {
+        assert.deepStrictEqual(messages, [], 'Auto holds its party messages until the slow lookup finishes');
+    } else if (summary) {
         assert.deepStrictEqual(messages.map(row => row.message), ['/pc Red team has 1 sniper, 10 FKDR'], 'a completed team sends while another team still has an unfinished player');
     } else {
         assert.deepStrictEqual(namesFrom(messages.map(row => row.message)),
@@ -239,10 +242,15 @@ async function scanStreamsBeforeCompletion(gameMode, summary = false) {
     }
     releaseSlow(profile('SlowPlayer'));
     await done;
+    const finishedAt = clock.now;
     const ended = stream.end();
-    await clock.until(2000);
+    await clock.until(2500);
     await ended;
     assert.equal(snapshot.results.length, 4);
     assert.equal(messages.length, summary ? 2 : 3, 'Completing the scan/team sends no duplicates');
     if (summary) assert.strictEqual(messages[1].message, '/pc Blue team has 1 nicked');
+    if (autoMethod) {
+        assert.deepStrictEqual(namesFrom(messages.map(row => row.message)), ['NickedPlayer', 'ThreatPlayer', 'TaggedPlayer']);
+        assert.deepStrictEqual(messages.map(row => row.at - finishedAt), [0, 400, 800], 'Auto adds no wait beyond scan completion and normal chat pacing');
+    }
 }

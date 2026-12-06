@@ -174,6 +174,19 @@ function createGeneralRender({ helpers, deps } = {}) {
         });
         sendChat(client, nav);
 
+        if (data.statsProvider === 'aurora') {
+            const date = formatDateShort(data.statsUpdatedAt);
+            sendChat(client, `§8Aurora cache \u00b7 ${date === 'Unknown' ? 'Update time unknown' : new Date(data.statsUpdatedAt).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'}`);
+            sendUrchinSection(client, 'PLAYER PROFILE', [
+                [['Rank', `§f${generalRankLabel(p)}`]],
+                ...(Number.isFinite(p.networkExp)
+                    ? [[['Level', `§a${formatDecimalIfNeeded(progress.exact, 2)}`], ['XP Total', coloredInt(exp, '§e')]]]
+                    : [])
+            ], '§a', { showTitle: true });
+            sendChat(client, `${line}\n`);
+            return;
+        }
+
         sendUrchinSection(client, 'LEVEL & PROGRESS', [
             [['Level', `§a${formatDecimalIfNeeded(progress.exact, 2)}`], ['Progress', `§b${formatPercentValue(progress.ratio)}`]],
             [['XP Total', coloredInt(exp, '§e')], ['XP Left', coloredInt(progress.remaining, '§6')]],

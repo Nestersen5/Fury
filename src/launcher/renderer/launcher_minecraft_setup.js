@@ -11,6 +11,9 @@ function mount({document,invoke}){
  const setup=button('Add Fury servers',()=>completed?dismiss():open(),'da-setup-secondary');setup.id='minecraft-setup-open';row.append(mark,copy,setup);guide.append(row);note.setAttribute('role','status');
  const settings=node('section','da-card da-minecraft-settings'),settingsTitle=node('h3','da-section-title','Minecraft'),settingsRow=node('div','da-minecraft-settings-row'),settingsNote=node('p','da-minecraft-settings-status');
  const manage=button('Manage servers',()=>open());manage.id='minecraft-setup-manage';settingsRow.append(node('span','','Server list'),manage);settings.append(settingsTitle,settingsRow,settingsNote);settingsNote.hidden=true;settingsNote.setAttribute('role','status');$('[data-settings-subpage="network"]').append(settings);
+ const guideRow=node('div','da-minecraft-settings-row');
+ guideRow.append(node('span','','First-time setup'),button('Open setup guide',()=>document.dispatchEvent(new win.CustomEvent('fury-setup-reopen'))));
+ settings.append(guideRow);
  const dialog=node('dialog','fury-dialog da-minecraft-dialog');dialog.id='minecraft-setup-dialog';dialog.setAttribute('aria-labelledby','minecraft-setup-title');
  const head=node('header',''),heading=node('h2','','Add Fury servers');heading.id='minecraft-setup-title';const close=button('×',()=>dialog.close(),'da-setup-close');close.setAttribute('aria-label','Close Minecraft setup');head.append(heading,close);
  const body=node('div','da-minecraft-dialog-body'),label=node('label','da-minecraft-installation-label','Installation'),select=node('select','');select.id='minecraft-setup-installation';label.htmlFor=select.id;select.setAttribute('aria-describedby','minecraft-setup-directory');
@@ -54,6 +57,7 @@ function mount({document,invoke}){
   try{
    const result=await invoke('minecraft-setup:add',{id:current.id,revision:current.revision,settingsKey:current.settingsKey});if(disposed||request!==generation)return;
    completed=true;summaryGeneration++;busy='';controls();dialog.close();title.textContent=`${result.changed?'Added to':'Ready in'} ${result.label}`;note.textContent=result.changed?'Refresh Multiplayer to see your servers.':'Fury servers are already in your Multiplayer list.';note.hidden=false;mark.replaceChildren(icon(check));row.classList.add('da-minecraft-added');row.hidden=false;setup.textContent='Done';settingsNote.textContent=note.textContent;settingsNote.hidden=false;setup.focus();
+   document.dispatchEvent(new win.CustomEvent('fury-setup-minecraft-ready'));
   }catch(e){if(request===generation&&!disposed){busy='';message(errorText(e),'error');current=null;controls();}}
  }
  function dismiss(){row.hidden=true;}
@@ -62,7 +66,8 @@ function mount({document,invoke}){
  select.addEventListener('change',()=>selected(select.value));dialog.addEventListener('cancel',event=>{if(busy==='add')event.preventDefault();});dialog.addEventListener('close',()=>{generation++;waitingForClient=false;win.removeEventListener('focus',checkWhenReturning);busy='';if(returnFocus?.getClientRects().length)returnFocus.focus();});
  dialog.addEventListener('click',event=>{if(event.target!==dialog||busy==='add')return;const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();});
  for(const b of [setup,manage]){b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-controls',dialog.id);}
- function dispose(){disposed=true;generation++;summaryGeneration++;waitingForClient=false;win.removeEventListener('focus',checkWhenReturning);if(dialog.open)dialog.close();}
+ document.addEventListener('fury-setup-open-minecraft',open);
+ function dispose(){disposed=true;generation++;summaryGeneration++;waitingForClient=false;win.removeEventListener('focus',checkWhenReturning);document.removeEventListener('fury-setup-open-minecraft',open);if(dialog.open)dialog.close();}
  return{update,dispose};
 }
 module.exports={mount};

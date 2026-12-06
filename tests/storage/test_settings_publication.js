@@ -37,6 +37,19 @@ test('an interrupted settings write leaves the authoritative choices intact',()=
  assertSnapshot(before);assert.equal(config.loadFeatureSettings().shareOwnNicknameEnabled,false);noTemps();
 });
 
+test('Tab label styles start from the legacy choice and save independently',()=>{
+ clean();
+ fs.writeFileSync(config.paths.features,JSON.stringify({tabStatsLabelStyle:'full'}));
+ const styles=()=>{
+  const features=config.loadFeatureSettings();
+  return [features.tabStatsBedwarsLabelStyle,features.tabStatsSkywarsLabelStyle,features.tabStatsDuelsLabelStyle];
+ };
+ assert.deepEqual(styles(),['full','full','full']);
+ config.saveFeatureSettings({tabStatsBedwarsLabelStyle:'value',tabStatsSkywarsLabelStyle:'compact'});
+ config.saveFeatureSettings({tabStatsDuelsLabelStyle:'invalid'});
+ assert.deepEqual(styles(),['value','compact','full']);
+});
+
 test('profile revisions advance only for profile applications and survive ordinary saves',()=>{
  seed();config.saveProfileSettings(desired);
  const revision=config.loadFeatureSettings()._profileRevision;

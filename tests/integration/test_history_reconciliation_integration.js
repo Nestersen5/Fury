@@ -19,7 +19,11 @@ async function scenario(mode) {
     const account = { name: 'Fixture', uuid: 'a'.repeat(32) };
     const seed = { version: 4, sessions: [{ ...account, id: 's', startedAt: now - 10000, lastSeen: now, endedAt: 0,
         baseline: { stats: { Bedwars: { wins_bedwars: 1 } } }, latest: { stats: { Bedwars: { wins_bedwars: 2 } } },
-        games: [{ id: 'g', at: now, mode: 'BEDWARS', result: 'win', verificationStatus: 'pending' }] }] };
+        games: [{ id: 'g', at: now, mode: 'BEDWARS', result: 'win', verificationStatus: 'pending' }] }, {
+        id: 'older', name: 'OtherAccount', uuid: 'b'.repeat(32), startedAt: now - 90000, lastSeen: now - 80000, endedAt: now - 80000,
+        games: [{ id: 'older-game', at: now - 85000, mode: 'BEDWARS', result: 'win' }],
+        summary: { stats: { Bedwars: { wins_bedwars: 1 } } }
+    }] };
     fs.writeFileSync(file, JSON.stringify(seed));
     const [direct, failover, health, cosmetic, blocked] = await unusedPorts(5);
     fs.writeFileSync(path.join(data, 'server_config.json'), JSON.stringify({ proxyCustomPort: 0, proxyDirectPort: direct, proxyFailoverPort: failover,
@@ -62,8 +66,15 @@ S.createSessionStore=o=>{const s=create(o);process.on('message',m=>{
     if (mode === 'newer-memory') {
         // Real cache interval, with the older publication visible and unacked.
         await new Promise(resolve => setTimeout(resolve, 1100));
-        const response = await getJson(`http://127.0.0.1:${health}/health?includeSessions=1&sessionAccount=${encodeURIComponent(JSON.stringify(account))}`);
+        const historyUrl = `http://127.0.0.1:${health}/health?includeSessions=1&sessionAccount=`;
+        const scoped = historyUrl + encodeURIComponent(JSON.stringify(account));
+        const response = await getJson(scoped);
         assert.equal(response.sessionHistory.sessions[0].games[0].result, 'win');
+        assert.deepEqual(response.sessionHistory.sessions.map(session => session.id), ['s']);
+        const unchanged = await getJson(scoped + '&sessionRevision=' + encodeURIComponent(response.sessionHistoryRevision));
+        assert.equal(unchanged.sessionHistoryUnchanged, true);
+        const other = await getJson(historyUrl + encodeURIComponent(JSON.stringify({ uuid: 'b'.repeat(32) })));
+        assert.deepEqual(other.sessionHistory.sessions.map(session => session.id), ['older']);
     }
     if (mode === 'external') await writeFileAtomic(file, JSON.stringify(seed));
     const started = performance.now();
@@ -74,8 +85,11 @@ S.createSessionStore=o=>{const s=create(o);process.on('message',m=>{
     assert.equal(outcome.clean, mode === 'newer-memory', logs); assert.equal(outcome.exited, true);
     assert.equal(messages.some(m => m.type === 'shutdown-complete'), mode === 'newer-memory');
     const saved = JSON.parse(fs.readFileSync(file));
-    assert.equal(saved.sessions[0].games[0].result, 'win'); assert.equal(saved.sessions[0].uuid, account.uuid);
-    if (mode === 'newer-memory') assert.equal(saved.sessions[0].games[0].verificationStatus, 'pending');
+    const updated = saved.sessions.find(session => session.id === 's');
+    const older = saved.sessions.find(session => session.id === 'older');
+    assert.equal(updated.games[0].result, 'win'); assert.equal(updated.uuid, account.uuid);
+    assert.equal(older.games[0].id, 'older-game');
+    if (mode === 'newer-memory') assert.equal(updated.games[0].verificationStatus, 'pending');
     for (const port of [direct, failover, health]) {
         const server = net.createServer();
         await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });

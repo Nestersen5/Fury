@@ -7,11 +7,14 @@
 // per-service raw fetchers, and injects them via createStatsFetch.
 
 const axios = require('axios');
+const { isHypixelKeyRejection } = require('../../features/hypixel_api_client');
 const { BoundedTtlMap } = require('../util/bounded_ttl_map.js');
 const { InFlightDeduper } = require('../util/in_flight_deduper.js');
 const { createMojangLookup } = require('./mojangLookup');
 const { realAccountUuid } = require('../denick/identity');
 const { getCachedPlayerProfile, getCachedAccountUuid } = require('./profileCache');
+const { fetchMcstatsProfile } = require('./mcstats');
+const { parseAuroraPingResponse } = require('./sources');
 
 const LOOKUP_RETRY_DELAYS_MS = [1000, 3000];
 const LOOKUP_FAILURE_COOLDOWN_MS = 30000;
@@ -79,11 +82,13 @@ function createStatsFetch({
     getUrchinRaw,
     getAuroraPingRaw,
     getHypixelStatusRaw,
+    statsProvider = 'hypixel',
     makePingData,
     mergeUrchinOverride,
     notifyUrchinOutageOnce,
     classifyPlayerLookupError,
     playerLookupDeduper,
+    onHypixelKeyResult = () => {},
     observeHypixelPlayerData = () => {},
     captureRetryGuard = () => () => true,
     getRetrySignal = () => null,
@@ -119,7 +124,7 @@ function createStatsFetch({
     function observePendingPlayerProfile(name, listener) {
         if (typeof listener !== 'function') return () => {};
         const entry = [...pendingProfiles.values()].find(item => item.name === name.toLowerCase()
-            && item.key === getHypixelKey() && !item.signal.aborted && item.isCurrent());
+            && item.useSharedCache && item.key === getHypixelKey() && !item.signal.aborted && item.isCurrent());
         return entry ? subscribePrimary(entry, listener) : () => {};
     }
     // Only official name-verified mappings are reusable. Live tab UUIDs can belong to
@@ -129,7 +134,13 @@ function createStatsFetch({
     const statusDeduper = new InFlightDeduper();
     const scopeIds = new WeakMap();
     let nextScopeId = 0;
+    function scopeId(signal) {
+        if (!signal) return 0;
+        if (!scopeIds.has(signal)) scopeIds.set(signal, ++nextScopeId);
+        return scopeIds.get(signal);
+    }
     let retryController = new AbortController();
+    let providerGeneration = 0;
     const mojangLookup = createMojangLookup({ request: (url, options) => axios.get(url, options),
         isRetryable: isRetryableLookupError, retryAfterMs, now, setTimeoutImpl, clearTimeoutImpl,
         onFailure: details => console.warn('[Stats] Minecraft identity lookup failed:', JSON.stringify(details)) });
@@ -172,16 +183,29 @@ function createStatsFetch({
         }
     }
 
-    async function resolvePlayerUuid(name, signal, canRetry, recoverySignal) {
+    async function resolvePlayerUuid(name, signal, canRetry, recoverySignal, runIdentityLookup) {
         const cached = uuidCache.get(name.toLowerCase());
         if (cached) return cached.uuid;
-        const uuid = await mojangLookup.resolve(name, { signal: recoverySignal, canRetry });
-        uuidCache.set(name.toLowerCase(), { uuid, timestamp: now() });
-        return uuid;
+        const identityKey = `identity:${name.toLowerCase()}|${getHypixelKey()}|${scopeId(signal)}|${scopeId(getRetrySignal())}`;
+        return playerLookupDeduper.run(identityKey, async () => {
+            const lookup = () => mojangLookup.resolve(name, { signal: recoverySignal, canRetry });
+            const uuid = await (runIdentityLookup ? runIdentityLookup(lookup) : lookup());
+            if (!signal.aborted && !recoverySignal.aborted && canRetry()) {
+                uuidCache.set(name.toLowerCase(), { uuid, timestamp: now() });
+            }
+            return uuid;
+        });
+    }
+
+    async function resolveAccountUuid(name) {
+        const signal = retryController.signal, scopeSignal = getRetrySignal();
+        const recoverySignal = AbortSignal.any(scopeSignal ? [signal, scopeSignal] : [signal]);
+        const key = getHypixelKey(), isCurrent = captureRetryGuard();
+        return resolvePlayerUuid(name, signal, () => isCurrent() && getHypixelKey() === key, recoverySignal);
     }
 
     async function includePlayerStatus(profile, includeStatus) {
-        if (includeStatus && profile?.data?.player?.uuid
+        if (includeStatus && (!profile?.data?.statsProvider || hasHypixelApiKeyConfigured()) && profile?.data?.player?.uuid
             && (!profile.data.status || profile.data.status === '§7Not checked')) {
             const uuid = profile.data.player.uuid;
             profile.data.status = await statusDeduper.run(uuid, () => getHypixelStatusRaw(uuid));
@@ -195,7 +219,35 @@ function createStatsFetch({
         recentFailures.clear();
     }
 
+    let mcstatsCooldownUntil = 0;
+
+    function setStatsProvider(provider) {
+        if (statsProvider === provider) return;
+        statsProvider = provider;
+        providerGeneration += 1;
+        globalCache.clear();
+        cancelPendingRetries();
+    }
+
     async function getPlayerData(name, options = {}) {
+        if (statsProvider === 'khadow') {
+            return options.includeErrors ? { error: true, errorType: 'khadow_profile_unavailable',
+                message: 'Khadow only provides a basic Bed Wars summary.' } : null;
+        }
+        const generation = providerGeneration;
+        const providerChanged = () => generation !== providerGeneration;
+        const switchedResult = () => options.includeErrors
+            ? { error: true, errorType: 'stats_provider_changed', message: 'Player stats source changed. Try again.' }
+            : null;
+        const finishProfile = async (profile, includeStatus) => {
+            if (providerChanged()) return switchedResult();
+            const result = await includePlayerStatus(profile, includeStatus);
+            return providerChanged() ? switchedResult() : result;
+        };
+        const useAurora = !options.requireHypixel && (options.requireAurora || statsProvider === 'aurora');
+        const useMcstats = !options.requireHypixel && !useAurora && statsProvider === 'mcstats';
+        const source = useAurora ? 'aurora' : useMcstats ? 'mcstats' : 'hypixel';
+        const useSharedCache = source === statsProvider;
         const includeErrors = Boolean(options.includeErrors);
         const forceRefresh = Boolean(options.forceRefresh);
         const includeStatus = Boolean(options.includeStatus);
@@ -205,7 +257,7 @@ function createStatsFetch({
         // UUID lookups cannot poison the username cache if an IGN was reused.
         // Both use the same bounded cache and account-switch invalidation.
         const savedUuid = realAccountUuid(options.realUuid);
-        const cached = getCachedPlayerProfile(globalCache, name, savedUuid);
+        const cached = useSharedCache && getCachedPlayerProfile(globalCache, name, savedUuid);
         if (preferCache && !forceRefresh && cached && (now() - cached.timestamp < cacheDuration)) {
             if (urchinOverride) {
                 cached.data.urchin = mergeUrchinOverride(cached.data.urchin, urchinOverride);
@@ -221,10 +273,10 @@ function createStatsFetch({
                 });
             }
             notifyUrchinOutageOnce(cached.data?.urchin);
-            return includePlayerStatus({ data: cached.data, fromCache: true }, includeStatus);
+            return finishProfile({ data: cached.data, fromCache: true }, includeStatus);
         }
 
-        if (!hasHypixelApiKeyConfigured()) {
+        if (source === 'hypixel' && !hasHypixelApiKeyConfigured()) {
             return includeErrors
                 ? { error: true, errorType: 'hypixel_key_failed', message: 'Hypixel API key is missing.' }
                 : null;
@@ -233,11 +285,10 @@ function createStatsFetch({
         const keyAtStart = getHypixelKey();
         const lookupSignal = retryController.signal;
         const scopeSignal = getRetrySignal();
-        if (scopeSignal && !scopeIds.has(scopeSignal)) scopeIds.set(scopeSignal, ++nextScopeId);
-        const dedupeKey = `${savedUuid || lowerName}|${keyAtStart}|${scopeSignal ? scopeIds.get(scopeSignal) : 0}`;
+        const dedupeKey = `${generation}|${source}|${savedUuid || lowerName}|${keyAtStart}|${scopeId(scopeSignal)}`;
         let progress = pendingProfiles.get(dedupeKey);
         if (!progress) {
-            progress = { name: lowerName, key: keyAtStart, signal: lookupSignal,
+            progress = { name: lowerName, key: keyAtStart, signal: lookupSignal, useSharedCache,
                 isCurrent: captureRetryGuard(), primary: null, listeners: new Set() };
             pendingProfiles.set(dedupeKey, progress);
         }
@@ -256,30 +307,78 @@ function createStatsFetch({
             const contextIsCurrent = captureRetryGuard();
             const canRetry = () => contextIsCurrent() && getHypixelKey() === keyAtStart;
             let provider = 'mojang';
+            let verifiedAccountUuid;
             try {
-                const uuid = savedUuid || await resolvePlayerUuid(name, signal, canRetry, recoverySignal);
+                const uuid = savedUuid || await resolvePlayerUuid(name, signal, canRetry, recoverySignal, options.runIdentityLookup);
+                if (providerChanged()) return switchedResult();
                 if (!uuid) {
                     const miss = { error: true, errorType: 'player_not_found', message: 'Player was not found.' };
                     return miss;
                 }
 
-                provider = 'hypixel';
+                provider = source;
+                if (source !== 'hypixel' && !savedUuid) verifiedAccountUuid = realAccountUuid(uuid);
+                let auroraData;
+                let auroraUpdatedAt;
+                if (useAurora) {
+                    let response;
+                    try {
+                        response = await axios.get('https://api.bordic.xyz/v3/player/profile', {
+                            params: { uuid }, timeout: 5000, signal: recoverySignal
+                        });
+                    } catch (error) {
+                        if (error?.response?.status !== 404) throw error;
+                    }
+                    auroraData = response?.data?.success === true ? response.data.data : null;
+                    const cachedProfile = auroraData?.player_cache;
+                    if (!cachedProfile?.player || !realAccountUuid(uuid) || realAccountUuid(cachedProfile.player.uuid) !== realAccountUuid(uuid)) {
+                        return { error: true, errorType: 'aurora_profile_missing', message: 'Aurora has no cached stats for this player.', verifiedAccountUuid };
+                    }
+                    auroraUpdatedAt = cachedProfile.lastUpdated;
+                }
+                let mcstatsProfile;
+                if (useMcstats) {
+                    if (now() < mcstatsCooldownUntil) return { error: true, errorType: 'mcstats_profile_error',
+                        message: 'MCStats is busy. Try again later.', verifiedAccountUuid };
+                    try {
+                        mcstatsProfile = await fetchMcstatsProfile(name, uuid, recoverySignal);
+                    } catch (error) {
+                        if (error?.response?.status === 429) {
+                            mcstatsCooldownUntil = Math.max(mcstatsCooldownUntil,
+                                now() + (retryAfterMs(error, now()) || RATE_LIMIT_FALLBACK_MS));
+                        }
+                        if (error?.response?.status !== 404) throw error;
+                    }
+                    if (providerChanged()) return switchedResult();
+                    if (!mcstatsProfile) {
+                        const result = { error: true, errorType: 'mcstats_profile_missing',
+                            message: 'MCStats has no Bed Wars stats for this player.', verifiedAccountUuid };
+                        if (!recoverySignal.aborted && canRetry()) {
+                            recentFailures.set(dedupeKey, { result, until: now() + LOOKUP_FAILURE_COOLDOWN_MS });
+                        }
+                        return result;
+                    }
+                }
                 const activeUrchinOverride = pendingUrchinOverrides.get(dedupeKey) || null;
                 let details = null, readyUrchin = activeUrchinOverride, readyPing = null;
                 const detailsPromise = Promise.all([
                     (activeUrchinOverride ? Promise.resolve(activeUrchinOverride) : getUrchinRaw(name, uuid, { priority: options.apiPriority }))
                         .then(value => { readyUrchin = value; return value; }),
-                    getAuroraPingRaw(uuid).then(value => { readyPing = value; return value; })
+                    (useAurora ? Promise.resolve(parseAuroraPingResponse(auroraData.ping)) : getAuroraPingRaw(uuid))
+                        .then(value => { readyPing = value; return value; })
                 ]).then(value => { details = value; return value; });
                 // Handle a secondary rejection immediately, even while the
                 // primary request is retrying; awaiting below still throws it.
                 detailsPromise.catch(() => {});
-                const hRes = await withRecovery('hypixel', (attempt, retrySignal) => hypixelApiGet(`https://api.hypixel.net/v2/player?uuid=${uuid}`, {
+                const hRes = useAurora ? { data: auroraData.player_cache }
+                    : useMcstats ? { data: mcstatsProfile } : await withRecovery('hypixel', (attempt, retrySignal) => hypixelApiGet(`https://api.hypixel.net/v2/player?uuid=${uuid}`, {
                     timeout: 5000,
                     apiPriority: options.apiPriority,
                     ...(retrySignal ? { signal: retrySignal } : {})
                 }), signal, canRetry, recoverySignal);
 
+                if ([401, 403].includes(hRes.status)) throw Object.assign(new Error('Hypixel denied the request.'), { response: hRes });
+                if (source === 'hypixel' && hRes.data.player && !recoverySignal.aborted && canRetry()) onHypixelKeyResult(true);
                 if (!hRes.data.player) {
                     const miss = { error: true, errorType: 'hypixel_player_missing', message: 'Player has no Hypixel profile data.' };
                     return miss;
@@ -293,7 +392,7 @@ function createStatsFetch({
                 // other players' minion and quest progress before caching.
                 let isOwnPlayer = false;
                 try {
-                    if (!signal.aborted && !scopeSignal?.aborted && canRetry()) {
+                    if (source === 'hypixel' && !signal.aborted && !scopeSignal?.aborted && canRetry()) {
                         isOwnPlayer = Boolean(observeHypixelPlayerData(uuid, hRes.data.player));
                     }
                 } catch (error) {
@@ -301,8 +400,16 @@ function createStatsFetch({
                 }
 
                 const player = isOwnPlayer ? hRes.data.player : withoutEnderDust(hRes.data.player);
-                if (!details && !signal.aborted && progress.isCurrent() && getHypixelKey() === keyAtStart) {
-                    progress.primary = { data: { player,
+                if (useAurora && player.stats?.SkyWars) {
+                    const sky = player.stats.SkyWars;
+                    player.stats = { ...player.stats, SkyWars: {
+                        ...sky, levelFormatted: sky.levelFormattedWithBrackets, win_streak: sky.winstreak
+                    } };
+                }
+                const provenance = useAurora ? { statsProvider: 'aurora', statsUpdatedAt: auroraUpdatedAt }
+                    : useMcstats ? { statsProvider: 'mcstats', statsUpdatedAt: mcstatsProfile.updatedAt } : {};
+                if (!details && !signal.aborted && !scopeSignal?.aborted && progress.isCurrent() && getHypixelKey() === keyAtStart) {
+                    progress.primary = { data: { player, ...provenance,
                         urchin: readyUrchin || { ok: false, requestStatus: 'pending', error: 'Player tags are still being checked.' },
                         ping: readyPing || makePingData({ ok: false, requestStatus: 'not_checked' }), status: '§7Not checked'
                     }, fromCache: false, supplementalPending: true };
@@ -312,18 +419,25 @@ function createStatsFetch({
                 const [urchin, ping] = await detailsPromise;
                 const data = {
                     player,
+                    ...provenance,
                     urchin,
                     status: '§7Not checked',
                     ping
                 };
                 recentFailures.delete(dedupeKey);
-                if (!signal.aborted && !scopeSignal?.aborted && getHypixelKey() === keyAtStart) {
+                if (useSharedCache && !signal.aborted && !scopeSignal?.aborted && getHypixelKey() === keyAtStart) {
                     const entry = { data, timestamp: now() };
                     globalCache.set(savedUuid ? `uuid:${savedUuid}` : lowerName, entry);
                 }
                 return { data, fromCache: false };
             } catch (e) {
-                const classified = classifyPlayerLookupError(e, provider);
+                if (provider === 'hypixel' && !recoverySignal.aborted && canRetry() && isHypixelKeyRejection(e)) {
+                    onHypixelKeyResult(false);
+                }
+                const classified = source !== 'hypixel' && provider === source && !e?.apiKillSwitchBlocked
+                    ? { error: true, errorType: `${source}_profile_error`,
+                        message: `${useMcstats ? 'MCStats' : 'Aurora'} stats are unavailable right now.`, verifiedAccountUuid }
+                    : classifyPlayerLookupError(e, provider);
                 if (isRetryableLookupError(e) && !recoverySignal.aborted && canRetry()) {
                     recentFailures.set(dedupeKey, {
                         result: classified,
@@ -344,19 +458,20 @@ function createStatsFetch({
                 finally { if (pendingProfiles.get(dedupeKey) === progress) pendingProfiles.delete(dedupeKey); }
             });
         } finally { unsubscribe(); }
+        if (providerChanged()) return switchedResult();
         if (urchinOverride && profile?.data) {
             const data = {
                 ...profile.data,
                 urchin: mergeUrchinOverride(profile.data.urchin, urchinOverride)
             };
-            if (!lookupSignal.aborted && !scopeSignal?.aborted && getHypixelKey() === keyAtStart) {
+            if (useSharedCache && !lookupSignal.aborted && !scopeSignal?.aborted && getHypixelKey() === keyAtStart) {
                 const entry = { data, timestamp: now() };
                 globalCache.set(savedUuid ? `uuid:${savedUuid}` : lowerName, entry);
             }
-            return includePlayerStatus({ ...profile, data }, includeStatus);
+            return finishProfile({ ...profile, data }, includeStatus);
         }
         if (profile?.error) return includeErrors ? profile : null;
-        return includePlayerStatus(profile, includeStatus);
+        return finishProfile(profile, includeStatus);
     }
 
     async function resolveSavedIdentity(name, { signal, attempt = 1 }) {
@@ -365,7 +480,7 @@ function createStatsFetch({
             singleAttempt: true, endpointIndex: attempt === 2 ? 1 : 0 });
         return { realUuid: uuid, realIGN: name };
     }
-    return { getPlayerData, cancelPendingRetries, observePendingPlayerProfile, resolveSavedIdentity };
+    return { getPlayerData, setStatsProvider, cancelPendingRetries, observePendingPlayerProfile, resolveSavedIdentity, resolveAccountUuid };
 }
 
 module.exports = { createStatsFetch };

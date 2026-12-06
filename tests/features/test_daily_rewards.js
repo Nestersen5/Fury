@@ -153,6 +153,53 @@ test('reopening a waiting offer and repeated server links do not fetch again', a
     assert.equal(h.gets.length, 1); assert.equal(h.posts.length, 0);
 });
 
+test('shortcuts follow the displayed cards and never fall back to another waiting offer', async () => {
+    const pending = deferred();
+    const h = harness({ get: url => url.endsWith(OTHER)
+        ? { status: 200, body: html(OTHER, {}, CARDS.slice(0, 2)) }
+        : pending.promise });
+    const { claimShortcut, completeShortcuts } = h.controller;
+    assert.deepEqual(completeShortcuts('/'), []);
+    h.open(); h.click(); h.link();
+    assert.equal(claimShortcut('/1'), false, 'Loading cards cannot be picked');
+    pending.resolve({ status: 200, body: html() }); await h.controller.whenIdle();
+    assert.deepEqual(completeShortcuts('/'), ['/1', '/2', '/3']);
+    assert.equal(claimShortcut('/2 extra'), false);
+    h.shared(); h.command(`open ${OTHER}`); await h.controller.whenIdle();
+    assert.deepEqual(completeShortcuts('/'), ['/1', '/2']);
+    assert.equal(claimShortcut('//2'), false);
+    assert.equal(claimShortcut('/3'), false, 'Only the cards in the displayed offer count');
+    assert.equal(claimShortcut('/2'), true);
+    assert.deepEqual(completeShortcuts('/'), [], 'Shortcuts disappear before the POST completes');
+    assert.equal(claimShortcut('/1'), false, 'The older offer cannot take a second shortcut');
+    await h.controller.whenIdle();
+    assert.equal(h.posts.length, 1);
+    const sharedClaim = new URL(h.posts[0].url);
+    assert.equal(sharedClaim.searchParams.get('id'), OTHER);
+    assert.equal(sharedClaim.searchParams.get('option'), '1');
+    h.command('open');
+    assert.equal(claimShortcut('/1'), true, 'Reopening the own offer makes it the target again');
+    await h.controller.whenIdle();
+    assert.equal(h.posts.length, 2);
+    assert.equal(new URL(h.posts[1].url).searchParams.get('id'), ID);
+});
+
+test('invalidating a displayed offer removes its shortcuts', async () => {
+    for (const boundary of ['leave', 'off', 'pause', 'others off']) {
+        const h = harness();
+        if (boundary === 'others off') { h.shared(); h.command(`open ${OTHER}`); }
+        else { h.open(); h.click(); h.link(); }
+        await h.controller.whenIdle();
+        assert.deepEqual(h.controller.completeShortcuts('/2'), ['/2']);
+        if (boundary === 'leave') h.leave();
+        else if (boundary === 'pause') h.pause();
+        else h.command(boundary);
+        assert.deepEqual(h.controller.completeShortcuts('/'), [], boundary);
+        assert.equal(h.controller.claimShortcut('/1'), false, boundary);
+        assert.equal(h.posts.length, 0, boundary);
+    }
+});
+
 test('ranked shared links preserve original chat and are fetched/claimed only by explicit clicks', async () => {
     const h = harness({ settings: { mode: 'auto' }, autoPick: () => 0 });
     const original = packet({ text: '[VIP] Friend: hypixel.net/claim-reward/' + OTHER, bold: true, extra: [{ text: ' hi' }] });
@@ -179,6 +226,8 @@ test('unskippable ads, expired/malformed pages and failed requests fall back wit
     for (const response of [{ status: 200, body: html(ID, { skippable: false }) }, { status: 200, body: html(ID, { error: 'Expired' }) },
         { status: 403, body: 'challenge' }, { status: 200, body: '<html>changed page</html>' }]) {
         const h = harness({ get: () => response }); h.open(); h.click(); h.link(); await h.controller.whenIdle();
+        assert.deepEqual(h.controller.completeShortcuts('/'), []);
+        assert.equal(h.controller.claimShortcut('/1'), false);
         h.command(`claim ${ID} 1`); await h.controller.whenIdle();
         assert.equal(h.posts.length, 0); assert(!h.lines().includes('[CLAIM]'));
     }
@@ -206,6 +255,8 @@ test('a rejected claim never reports success or retries, and a late POST cannot 
         h.open(); h.click(); h.link(); await h.controller.whenIdle();
         h.command(`claim ${ID} 1`); await h.controller.whenIdle();
         assert(h.lines().includes('did not accept the claim'));
+        assert.deepEqual(h.controller.completeShortcuts('/'), []);
+        assert.equal(h.controller.claimShortcut('/2'), false);
         assert(!h.lines().includes('§aClaimed'));
         h.command(`claim ${ID} 2`); await h.controller.whenIdle(); assert.equal(h.posts.length, 1);
     }
@@ -244,6 +295,7 @@ test('optional auto mode claims a unique choice, but falls back to manual on unk
         const h = harness({ settings: { mode: 'auto' }, autoPick: () => choice });
         h.open(); h.click(); h.link(); await h.controller.whenIdle();
         assert.equal(h.posts.length, choice === 1 ? 1 : 0);
+        assert.deepEqual(h.controller.completeShortcuts('/'), choice === 1 ? [] : ['/1', '/2', '/3']);
         if (choice === -1) assert(h.lines().includes('no clear winner'));
     }
     assert.equal(choose([{ type: 'housing_package', rarity: 'LEGENDARY', amount: -1 }]), -1);

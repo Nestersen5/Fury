@@ -62,6 +62,7 @@ async function exercise({ rankFailure = false, changeParty = false, nameCollisio
     if (nameCollision) {
         const helpers = createStatsLookup({ getPlayerData: async () => null, makeUrchinData: () => ({}), makePingData: () => ({}) });
         const accountUuid = 'a'.repeat(32), tabUuid = 'b'.repeat(32);
+        context.statsProvider = 'hypixel';
         context.isRosterProfileMismatch = isRosterProfileMismatch;
         context.makeFallbackPlayerProfile = helpers.makeFallbackPlayerProfile;
         context.isKnownNickedPlayer = () => false;

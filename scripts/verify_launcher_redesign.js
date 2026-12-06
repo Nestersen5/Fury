@@ -181,11 +181,14 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
         assert.strictEqual(await page.evaluate('state.accountKey'),accounts[0].uuid);
         assert.strictEqual(await page.evaluate('state.reminders.enderDust.enderDust'),280);
         assert.strictEqual(await page.evaluate('state.reminders.gamblerGeorge.claimReady'),true);
+        await page.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);
+        await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
         assert(await page.evaluate(()=>{
             const host=document.querySelector('.fury-recent-content'),before=host.textContent;
             furyDesign.clearAccount();designA.update(state);
             return before.length>0&&host.textContent===before;
         }), 'The Dashboard restores its summary after the native account owner clears it');
+        await page.emulateMediaFeatures([]);
         const select=async name=>{
             await page.evaluate(`if(!document.querySelector('.fury-account-manager').open)furyDesign.openManager()`);
             await page.evaluate(name=>{const row=[...document.querySelectorAll('.fury-account-row')].find(r=>r.querySelector('strong')?.textContent===name);const b=[...row.querySelectorAll('button')].find(b=>b.textContent==='Select');b.click();},name);
@@ -562,7 +565,8 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
         await page.evaluate('furyDesign.openManager()');await page.screenshot({path:path.join(output,'account-manager.png')});
         if (process.env.FURY_SKIP_REAL_AUTH_TEST !== '1') {
         await page.evaluate("document.querySelector('.fury-account-manager').close();furyDesign.showSignIn()");await page.screenshot({path:path.join(output,'account-signin.png')});
-        await page.evaluate(()=>[...document.querySelectorAll('.fury-onboarding button')].find(b=>b.textContent==='Cancel').click());await page.waitForFunction(()=>!document.querySelector('.fury-onboarding-spinner'));
+        await page.evaluate(()=>[...document.querySelectorAll('.fury-onboarding button')].find(b=>b.textContent==='Cancel').click());
+        await page.waitForFunction(()=>![...document.querySelectorAll('.fury-onboarding button')].some(b=>b.textContent==='Cancel'));
         const cancelled=await page.evaluate(`(async()=>{const pending=ipcRenderer.invoke('auth:microsoft-login','CancelTest').then(()=>({unexpected:true}),e=>({error:e.message}));const cancelled=await ipcRenderer.invoke('auth:microsoft-cancel');return {cancelled,result:await pending};})()`);
         assert.strictEqual(cancelled.cancelled,true);assert.match(cancelled.result.error,/cancelled/i);
         assert.deepStrictEqual(fs.readdirSync(path.join(profile,'launcher_data','auth-staging')),[]);

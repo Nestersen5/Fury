@@ -56,6 +56,12 @@ test('inspector discovery limits participate in validation, cache keys and stale
     assert.throws(() => validateSettings({ lookupLimit: 0 }));
     assert.throws(() => validateSettings({ lookupLimit: 51 }));
     assert.throws(() => validateSettings({ lookupLimit: 101 }));
+    const single = await inspector.dispatch('fetch', { targets: { beds: 1874 } });
+    assert.equal(single.settings.verifyLimit, 5);
+    assert.equal(single.experimental, false);
+    const custom = await inspector.dispatch('analyze', { targets: { beds: 1874 }, settings: { verifyLimit: 10 } });
+    assert.equal(custom.settings.verifyLimit, 10);
+    assert.equal(custom.experimental, true);
 });
 
 test('discovery considers players from either list and exposes provider snapshots without Hypixel requests', async () => {
@@ -144,7 +150,7 @@ test('full Aurora lists do not block an inspector confirmation when one checked 
     assert.equal(result.result.complete, true);
     assert.deepEqual(result.result.acceptedNames, ['hiddenplayer']);
     assert(result.outcome.includes('would confirm'));
-    assert.equal(result.rows.find(row => row.name === 'HiddenPlayer').chatStatus, 'Would show a confirmed match');
+    assert.equal(result.rows.find(row => row.name === 'HiddenPlayer').chatStatus, 'Would show an early possible match. Would show a confirmed match.');
     assert(!result.coverageNote.includes('cannot confirm'));
     assert.equal(result.usage.aurora, 2);
     assert.equal(result.usage.hypixel, 3);

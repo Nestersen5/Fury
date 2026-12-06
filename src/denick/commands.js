@@ -7,6 +7,7 @@ const { realAccountUuid } = require('./identity');
 // Temporary discovery policy: switch to 'intersection' to restore the prior
 // default. Explicit inspector modes remain available for comparison.
 const DEFAULT_DENICK_CANDIDATE_MODE = 'union';
+const AUTO_DENICK_SINGLE_STAT_VERIFY_LIMIT = 5;
 
 // /denick + /denickskin command handlers extracted from proxy.js. Owns the
 // Bordic stat lookup, the cosmetic-search HTTP call, and the in-game chat
@@ -66,9 +67,11 @@ function createDenickCommands({
     denickRange,
     formatInt,
     getPlayerData,
+    extractActiveBedwarsCosmetics,
     getRealNameFromSkin,
     isMinecraftUsername,
     appendDenickHistory,
+    removeDenickMatches,
     parseDenickFilters
 }) {
     if (!axios) throw new Error('createDenickCommands: axios is required');
@@ -170,6 +173,24 @@ function createDenickCommands({
         }
     }
 
+    const denickPrefix = '§b[Denick] §r';
+    function sendDenickSearch(client, description, labels) {
+        sendChat(client, {
+            text: denickPrefix,
+            extra: [{ text: `§7${description}…`, hoverEvent: { action: 'show_text', value: labels.join('\n') } }]
+        });
+    }
+
+    function sendDenickMatch(client, name, finals, beds, { fromCache, cachedVerification, rank, star } = {}) {
+        const stars = star == null ? '' : ` §8[${star}✫]`;
+        const player = { text: `§6${name}${stars}` };
+        if (fromCache || cachedVerification) player.hoverEvent = { action: 'show_text', value: cachedVerification ? 'Compared with cached Aurora stats' : 'Stats from cache' };
+        sendChat(client, { text: '', extra: [
+            player,
+            { text: ` §8| §7Finals §f${formatInt(finals)} §8| §7Beds §f${formatInt(beds)}${rank ? ` §8| §7${rank}` : ''}` }
+        ] });
+    }
+
     async function handleDenick(client, args, lobbyPlayers, context = {}) {
         if (args.length < 2 || String(args[1]).toLowerCase() === 'help') {
             const help = createUsage(message => sendChat(client, message), 'Denick usage',
@@ -180,6 +201,8 @@ function createDenickCommands({
             help.command('/denick <type> <name>', 'Type: finalkill, beddestroy, killmessage. Name: cosmetic, not IGN.');
             help.section('Combined example');
             help.command('/denick beddestroy ghosts finals 102000', 'Ghosts bed effect + matching final kills.');
+            help.section('Saved matches');
+            help.command('/denick remove <nick|realIGN>', 'Remove a saved nickname or all saved matches for a real IGN.');
             help.section('Test AutoDenick');
             help.command('/denick test', 'Simulate finals or beds locally without saving nicknames.');
             help.command('/denick test clear', 'Clear test counts before checking another player.');
@@ -188,6 +211,22 @@ function createDenickCommands({
         }
 
         const subCommand = String(args[1] || '').toLowerCase();
+        if (subCommand === 'remove') {
+            const names = args.slice(2).filter(Boolean);
+            if (names.length !== 1) {
+                sendChat(client, '\u00a7cUsage: \u00a7e/denick remove <nick|realIGN>');
+                return;
+            }
+            try {
+                const removed = await removeDenickMatches(names[0]);
+                sendChat(client, removed
+                    ? `\u00a7b[Denick] \u00a7aRemoved \u00a7f${removed} \u00a7asaved match${removed === 1 ? '' : 'es'}.`
+                    : '\u00a7b[Denick] \u00a77No saved matches found for that name.');
+            } catch {
+                sendChat(client, '\u00a7b[Denick] \u00a7cCould not update the saved denick list.');
+            }
+            return;
+        }
         if (subCommand === 'add' || subCommand === 'manual') {
             const nick = String(args[2] || '').trim();
             const realIGN = String(args[3] || '').trim();
@@ -233,39 +272,43 @@ function createDenickCommands({
         try {
             const keys = getKeys();
             if (parsed.hasStats && !parsed.hasCosmetics) {
-                if (!keys.aurora || !hasHypixelApiKeyConfigured()) return sendChat(client, '§cSet Hypixel and Aurora keys first.');
-                sendChat(client, `§e[Aurora] Searching for matching stats: §f${parsed.statLabels.join(' §8| §f')}`);
-                const { candidates, error, complete } = await findDenickCandidatesByStats(parsed.stats);
-                if (error) return sendChat(client, `§c${error}`);
-                if (candidates.length === 0) return sendChat(client, complete
-                    ? '§cNo candidates found.' : '§eNo verified matches found. The search was limited.');
-                if (!complete) sendChat(client, '§7Search results are limited; other matching players may be missing.');
+                if (!keys.aurora) return sendChat(client, '§cSet an Aurora API key first.');
+                sendDenickSearch(client, 'Checking stats', parsed.statLabels);
+                const { candidates, error, complete, cachedVerification } = await findDenickCandidatesByStats(parsed.stats, { manualSearch: true });
+                if (error) return sendChat(client, `${denickPrefix}§c${error}`);
+                if (cachedVerification) sendChat(client, `${denickPrefix}§7Checked against cached Aurora stats. Matches are tentative.`);
+                if (candidates.length === 0) return sendChat(client, denickPrefix + (complete
+                    ? '§7No matching players found.' : '§7No verified matches found. The search was limited.'));
+                sendChat(client, `${denickPrefix}§e${candidates.length} possible match${candidates.length === 1 ? '' : 'es'}`);
+                if (!complete) sendChat(client, `${denickPrefix}§7Search results are limited; other matching players may be missing.`);
                 candidates.forEach(candidate => {
-                    sendChat(client, `§6${candidate.displayName} §7- §fF: ${candidate.finals} §7| §fB: ${candidate.beds} ${candidate.fromCache ? '§8(C)' : ''}`);
+                    sendDenickMatch(client, candidate.displayName, candidate.finals, candidate.beds, candidate);
                 });
                 return;
             }
 
             if (parsed.hasCosmetics && !parsed.hasStats) {
-                sendChat(client, `§d[CosmeticDenick] §7Searching exact cosmetic match: §f${parsed.cosmeticLabels.join(' §8| §f')}`);
+                sendDenickSearch(client, 'Checking cosmetics', parsed.cosmeticLabels);
                 const { candidates, totalMatches, error } = await findDenickCandidatesByCosmetics(parsed.filters);
-                if (error) return sendChat(client, `§c${error}`);
-                if (!candidates.length) return sendChat(client, '§cNo perfect cosmetic matches found.');
-                sendChat(client, `§d[CosmeticDenick] §a${totalMatches} §7perfect match${totalMatches === 1 ? '' : 'es'} found. Showing top §f${candidates.length}§7.`);
+                if (error) return sendChat(client, `${denickPrefix}§c${error}`);
+                if (!candidates.length) return sendChat(client, `${denickPrefix}§7No players matched those cosmetics.`);
+                const shown = totalMatches > candidates.length ? ` §7(showing ${candidates.length})` : '';
+                sendChat(client, `${denickPrefix}§e${totalMatches} cosmetic match${totalMatches === 1 ? '' : 'es'}${shown}`);
                 candidates.forEach(candidate => {
-                    sendChat(client, `§6${candidate.name} §8[${candidate.star ?? '?'}?] §7F: §f${formatInt(candidate.finals ?? 0)} §7B: §f${formatInt(candidate.beds ?? 0)} §8${candidate.rank || ''}`);
+                    sendDenickMatch(client, candidate.name, candidate.finals ?? 0, candidate.beds ?? 0, candidate);
                 });
                 return;
             }
 
-            if (!keys.aurora || !hasHypixelApiKeyConfigured()) return sendChat(client, '§cSet Hypixel and Aurora keys first.');
-            sendChat(client, `§d[CosmeticDenick] §7Searching combined match: §f${parsed.labels.join(' §8| §f')}`);
+            if (!keys.aurora) return sendChat(client, '§cSet an Aurora API key first.');
+            sendDenickSearch(client, 'Checking cosmetics and stats', parsed.labels);
             const [cosmeticResult, statResult] = await Promise.all([
                 findDenickCandidatesByCosmetics(parsed.filters),
-                findDenickCandidatesByStats(parsed.stats)
+                findDenickCandidatesByStats(parsed.stats, { manualSearch: true })
             ]);
-            if (cosmeticResult.error) return sendChat(client, `§c${cosmeticResult.error}`);
-            if (statResult.error) return sendChat(client, `§c${statResult.error}`);
+            if (cosmeticResult.error) return sendChat(client, `${denickPrefix}§c${cosmeticResult.error}`);
+            if (statResult.error) return sendChat(client, `${denickPrefix}§c${statResult.error}`);
+            if (statResult.cachedVerification) sendChat(client, `${denickPrefix}§7Checked against cached Aurora stats. Matches are tentative.`);
 
             const statsByKey = new Map((statResult.candidates || []).map(candidate => [denickCandidateKey(candidate), candidate]));
             const candidates = (cosmeticResult.candidates || [])
@@ -274,14 +317,17 @@ function createDenickCommands({
                     ...candidate,
                     matchedStats: statsByKey.get(denickCandidateKey(candidate)) || null
                 }));
-            if (!candidates.length) return sendChat(client, statResult.complete
-                ? '§cNo candidates matched both cosmetics and finals/beds.' : '§eNo verified combined matches found. The stats search was limited.');
-            if (!statResult.complete) sendChat(client, '§7Stats search results are limited; other matching players may be missing.');
-            sendChat(client, `§d[CosmeticDenick] §a${candidates.length} §7combined match${candidates.length === 1 ? '' : 'es'} found. Showing top §f${candidates.length}§7.`);
+            if (!candidates.length) return sendChat(client, denickPrefix + (statResult.complete
+                ? '§7No players matched both cosmetics and stats.' : '§7No verified combined matches found. The stats search was limited.'));
+            if (!statResult.complete) sendChat(client, `${denickPrefix}§7Stats search results are limited; other matching players may be missing.`);
+            const shown = candidates.length > 20 ? ' §7(showing 20)' : '';
+            sendChat(client, `${denickPrefix}§e${candidates.length} combined match${candidates.length === 1 ? '' : 'es'}${shown}`);
             candidates.slice(0, 20).forEach(candidate => {
                 const stats = candidate.matchedStats || {};
                 const matched = stats.displayName && stats.displayName !== candidate.name ? ` §8(${stats.displayName})` : '';
-                sendChat(client, `§6${candidate.name}${matched} §8[${candidate.star ?? '?'}?] §7F: §f${formatInt(candidate.finals ?? stats.finals ?? 0)} §7B: §f${formatInt(candidate.beds ?? stats.beds ?? 0)} §8${candidate.rank || ''}`);
+                sendDenickMatch(client, candidate.name + matched,
+                    candidate.finals ?? stats.finals ?? 0, candidate.beds ?? stats.beds ?? 0,
+                    { fromCache: stats.fromCache, cachedVerification: stats.cachedVerification, rank: candidate.rank, star: candidate.star });
             });
         } catch (e) {
             const connFailed = e?.code === 'ECONNREFUSED' || e?.code === 'ECONNABORTED'
@@ -294,11 +340,23 @@ function createDenickCommands({
         }
     }
 
+    function startManualProfile(name, runIdentityLookup, providerOptions) {
+        // Manual checks can finish as soon as Hypixel stats are ready.
+        const request = new Promise((resolve, reject) => {
+            getPlayerData(name, { includeErrors: true, onPrimaryProfile: resolve, runIdentityLookup, ...providerOptions }).then(resolve, reject);
+        });
+        // The look-ahead can reject before its turn, or outlive a failed search.
+        request.catch(() => {});
+        return request;
+    }
+
     async function findDenickCandidatesByStats(targets = {}, options = {}) {
         const keys = getKeys();
-        if (!keys.aurora || !hasHypixelApiKeyConfigured()) {
-            return { error: 'Set Hypixel and Aurora API keys first.', retryable: false, candidates: [] };
+        if (!keys.aurora) {
+            return { error: 'Set an Aurora API key first.', retryable: false, candidates: [] };
         }
+        const cachedVerification = !hasHypixelApiKeyConfigured();
+        const providerOptions = cachedVerification ? { requireAurora: true } : {};
 
         const lookupRange = Number.isFinite(Number(options.lookupRange)) ? Number(options.lookupRange) : 800;
         const lookupLimit = Number.isFinite(Number(options.lookupLimit)) ? Math.max(1, Math.min(50, Math.floor(Number(options.lookupLimit)))) : 50;
@@ -329,6 +387,7 @@ function createDenickCommands({
 
         const lookupResults = [];
         const auroraCounts = new Map();
+        const discoveryUuids = new Map();
         for (const [type, value] of targetEntries) {
             if (!isCurrent()) return { cancelled: true, candidates: [] };
             const res = await axios.get(`https://bordic.xyz/api/v2/resources/lookup/${type}?value=${value}&range=${lookupRange}&max=${lookupLimit}&key=${keys.aurora}`, { timeout: 10000 });
@@ -340,6 +399,11 @@ function createDenickCommands({
             for (const row of rows) {
                 const name = String(row.name || '').toLowerCase();
                 if (!name) continue;
+                const uuid = cachedVerification && realAccountUuid(row.uuid);
+                if (uuid) {
+                    if (!discoveryUuids.has(name)) discoveryUuids.set(name, new Set());
+                    discoveryUuids.get(name).add(uuid);
+                }
                 const counts = auroraCounts.get(name) || {};
                 for (const stat of ['finals', 'beds']) {
                     const count = parseStatCount(row[stat]);
@@ -379,10 +443,20 @@ function createDenickCommands({
                     : tier === 1 ? 'one stored stat in range' : tier === 2 ? 'stored stats outside range' : 'stored counts unknown' };
         }).sort((a, b) => a.tier - b.tier || a.score - b.score || a.index - b.index);
         names = ranking.map(candidate => candidate.name);
-        trace?.({ type: 'shortlist', names: [...names], verifyLimit, ranking });
+        const verificationNames = names.slice(0, verifyLimit);
+        let originalOrder;
+        if (options.prioritizeOverlap && lookupResults.length === 2 && verificationNames.length > 1) {
+            const bedsNames = new Set(lookupResults[1]);
+            const overlap = new Set(lookupResults[0].filter(name => bedsNames.has(name)));
+            // Select the same bounded shortlist before changing the order of the checks.
+            originalOrder = new Map(verificationNames.map((name, index) => [name, index]));
+            verificationNames.sort((a, b) => Number(overlap.has(b)) - Number(overlap.has(a)));
+        }
+        trace?.({ type: 'shortlist', names: [...verificationNames, ...names.slice(verificationNames.length)], verifyLimit, ranking });
 
         const candidates = [];
         const rejected = [];
+        let incomplete = false;
         const addCandidate = ({ name, profile, finals, beds }, score) => candidates.push({
             name,
             ...(realAccountUuid(profile.data.player.uuid) ? { realUuid: realAccountUuid(profile.data.player.uuid) } : {}),
@@ -390,13 +464,38 @@ function createDenickCommands({
             finals,
             beds,
             fromCache: profile.fromCache,
+            ...(cachedVerification ? { cachedVerification: true } : {}),
             score,
-            ...(options.includeScanStats ? { scanStats: getBedwarsScanStats(profile.data.player), urchin: profile.data.urchin } : {})
+            ...(options.includeScanStats ? {
+                scanStats: getBedwarsScanStats(profile.data.player),
+                urchin: profile.data.urchin,
+                killMessage: extractActiveBedwarsCosmetics?.(profile.data).killmessage
+            } : {})
         });
-        for (const name of names.slice(0, verifyLimit)) {
+        let nextProfile, pendingIdentity;
+        const runIdentityLookup = lookup => {
+            // Keep name lookups serial so the next check sees any Mojang cooldown.
+            const request = pendingIdentity ? pendingIdentity.then(lookup) : lookup();
+            pendingIdentity = request.catch(() => {});
+            return request;
+        };
+        for (const [index, name] of verificationNames.entries()) {
             if (!isCurrent()) return { cancelled: true, candidates: [] };
-            const profile = await getPlayerData(name, { includeErrors: true });
+            let profile;
+            if (options.manualSearch) {
+                // Start one check ahead and consume replies in shortlist order.
+                const currentProfile = nextProfile ?? startManualProfile(name, runIdentityLookup, providerOptions);
+                const nextName = verificationNames[index + 1];
+                nextProfile = nextName === undefined ? null : startManualProfile(nextName, runIdentityLookup, providerOptions);
+                profile = await currentProfile;
+            } else {
+                profile = await getPlayerData(name, { includeErrors: true, ...providerOptions });
+            }
             if (!isCurrent()) return { cancelled: true, candidates: [] };
+            if (cachedVerification && profile?.errorType === 'aurora_profile_missing') {
+                incomplete = true;
+                continue;
+            }
             if (profile?.error && ['player_not_found', 'hypixel_player_missing'].includes(profile.errorType)) {
                 trace?.({ type: 'verification', name, status: 'missing', errorType: profile.errorType });
                 continue;
@@ -406,6 +505,16 @@ function createDenickCommands({
                 return { error: 'Could not verify player stats right now.', candidates: [] };
             }
             const bw = profile.data.player.stats?.Bedwars || {};
+            if (cachedVerification) {
+                const uuid = realAccountUuid(profile.data.player.uuid);
+                const expected = discoveryUuids.get(name);
+                if (!uuid || (expected && (expected.size !== 1 || !expected.has(uuid)))
+                    || (normalizedTargets.finals !== undefined && !Number.isSafeInteger(bw.final_kills_bedwars))
+                    || (normalizedTargets.beds !== undefined && !Number.isSafeInteger(bw.beds_broken_bedwars))) {
+                    incomplete = true;
+                    continue;
+                }
+            }
             const finals = bw.final_kills_bedwars || 0;
             const beds = bw.beds_broken_bedwars || 0;
             const { finalsOk, bedsOk, score, ...gaps } = evaluateDenickStats(normalizedTargets, { finals, beds }, options, DENICK_RANGE);
@@ -416,6 +525,10 @@ function createDenickCommands({
             }
 
             addCandidate({ name, profile, finals, beds }, score);
+            if (!cachedVerification && !singleStat && candidates.length === 1 && index < verificationNames.length - 1) {
+                // A chat preview is optional and cannot interrupt verification.
+                try { options.onPossibleMatch?.(candidates[0]); } catch (_) {}
+            }
             if (fallbackOptions && candidates.length > 3) {
                 break; // Four primary matches already rule out single-stat suggestions.
             }
@@ -434,7 +547,8 @@ function createDenickCommands({
             }
         }
 
-        candidates.sort((a, b) => a.score - b.score);
+        candidates.sort((a, b) => a.score - b.score || (originalOrder
+            ? originalOrder.get(a.name) - originalOrder.get(b.name) : 0));
         const selection = fallbackOptions ? { stat: singleStat, primaryRange, primaryCount, expanded,
             range: expanded ? fallbackRange : primaryRange, tooMany: candidates.length > 3 } : null;
         if (selection) trace?.({ type: 'single-stat', ...selection });
@@ -442,7 +556,7 @@ function createDenickCommands({
         // or verification budget leaves other players outside this search.
         // Uniqueness is among the profiles checked; API errors/cancellation
         // still exit above without a successful result.
-        return { candidates, complete: true, ...(selection ? { singleStat: selection } : {}) };
+        return { candidates, complete: !incomplete, ...(cachedVerification ? { cachedVerification: true } : {}), ...(selection ? { singleStat: selection } : {}) };
     }
 
     return {
@@ -459,5 +573,6 @@ module.exports = {
     denickCandidateKey,
     evaluateDenickStats,
     evaluateDenickStatGaps,
+    AUTO_DENICK_SINGLE_STAT_VERIFY_LIMIT,
     DEFAULT_DENICK_CANDIDATE_MODE
 };

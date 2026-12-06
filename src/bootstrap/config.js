@@ -128,6 +128,8 @@ function createConfigLoader(deps) {
             bedwarsLobbyScoreboardStyle: normalizeLobbyScoreboardStyle(features.bedwarsLobbyScoreboardStyle),
             bedwarsLobbyScoreboardDecimals: normalizeLobbyScoreboardDecimals(features.bedwarsLobbyScoreboardDecimals),
             tabStatsEnabled: Boolean(features.tabStatsEnabled),
+            tabStatsShowFirstRush: bool('tabStatsShowFirstRush', false),
+            tabStatsShowRankedFirstRush: bool('tabStatsShowRankedFirstRush', false),
             autoScanOnGameStart: true,
             autoGamblerEnabled,
             quickMathsEnabled: bool('quickMathsEnabled', false),
@@ -200,6 +202,7 @@ function createConfigLoader(deps) {
             shareTagsAuto: bool('shareTagsAuto', false),
             shareTagsFancy: bool('shareTagsFancy', false),
             shareTagsTeamSummary: bool('shareTagsTeamSummary', true),
+            shareTagsAutoMethod: features.shareTagsAutoMethod === true,
             shareTagsColorLocal: bool('shareTagsColorLocal', true),
             shareTagsMonthlyFkdr: bool('shareTagsMonthlyFkdr', true),
             shareTagsGroupByTeam: true,
@@ -220,13 +223,20 @@ function createConfigLoader(deps) {
             ...require('../session/bedwarsTabSettings').normalizeBedwarsTabSettings(features),
             tabStatsBedwarsFields: Array.isArray(features.tabStatsBedwarsFields)
                 ? features.tabStatsBedwarsFields.slice()
-                : ['name', 'stars', 'fkdr', 'wlr', 'tags'],
+                : ['stars', 'name', 'fkdr', 'tags', 'ws'],
+            tabStatsDuelsFields: features.tabStatsDuelsFields?.slice() || ['name', 'wlr', 'kdr', 'tags'],
+            nametagDuelsPrefix: features.nametagDuelsPrefix ?? 'wlr',
+            nametagDuelsSuffix: features.nametagDuelsSuffix ?? 'kdr',
             tabStatsSkywarsFields: Array.isArray(features.tabStatsSkywarsFields)
                 ? features.tabStatsSkywarsFields.slice()
                 : ['stars', 'name', 'wlr', 'kdr', 'tags'],
+            tabStatsTagDisplayMode: features.tabStatsTagDisplayMode === 'acronyms' ? 'acronyms' : 'full',
             tabStatsLabelStyle: ['compact', 'full', 'value'].includes(features.tabStatsLabelStyle)
                 ? features.tabStatsLabelStyle
                 : 'compact',
+            tabStatsBedwarsLabelStyle: features.tabStatsBedwarsLabelStyle ?? features.tabStatsLabelStyle ?? 'compact',
+            tabStatsSkywarsLabelStyle: features.tabStatsSkywarsLabelStyle ?? features.tabStatsLabelStyle ?? 'compact',
+            tabStatsDuelsLabelStyle: features.tabStatsDuelsLabelStyle ?? features.tabStatsLabelStyle ?? 'compact',
             nametagScope: typeof normalizeNametagScope === 'function'
                 ? normalizeNametagScope(features.nametagScope, 'enemies')
                 : 'enemies',

@@ -46,7 +46,7 @@ temporary storage and fakes.
 | Finding | Baseline execution | Isolated experiment | Behavior gate |
 |---|---|---|---|
 | History projection | `buildLauncherSessionHistory`, largest account, complete response | Request-local reuse of repeated event deduplication results | Complete serialized JSON equality; no extra validation skipped; clock/callback fallback |
-| Launcher account catalog | Actual extracted `getLauncherAccounts` and `readJsonFile`, fake auth/reminder collaborators | Read contents every time; reuse private session identities only when contents match | Fresh auth/reminder state, malformed/unreadable files, same-length changes, fresh output objects |
+| Launcher account catalog | Previous whole-file parse through the launcher catalog, with fake auth/reminder collaborators | Production content digest and distinct session identities | Fresh auth/reminder state, malformed/unreadable files, same-length changes, fresh output objects |
 | Recorder buffering | Existing recorder at 1,000 synthetic packets/sec; full 5/60/300-second windows | Head index, clearing evicted references, amortized array compaction | Identical JSONL bytes and return values, including idle clipping, exact cutoff and event caps |
 | Cosmetic refresh duplication | Eight concurrent cold searches against fake upstream and disk | None approved | Snapshot/failure sharing and forced-refresh contracts must be settled |
 | Downstream queue exposure | Stalled fake worker and real Writable with stalled sink | None approved | Normal-load backlog must be measured; no event loss, added upstream pausing, or changed persistence allowed |
@@ -79,10 +79,10 @@ claimed. The machine was not isolated from other running applications.
   JSON equality does not establish arbitrary JavaScript object-alias semantics
   for unsupported shared/mutating inputs. A production change should keep
   prepared data private and preserve public helper behavior.
-- Launcher: 33 differential cases compare the candidate to the actual extracted
-  launcher functions. The experiment retains the previous full file string;
-  this has a memory cost. It still performs the file read. Cache misses have no
-  established speed advantage. Timestamp-only caching, auth-directory caching,
+- Launcher: 33 differential cases compare the current and previous readers
+  through the launcher catalog. The current reader still reads the file and
+  retains a digest and one identity per distinct account. The benchmark reports
+  first reads separately. Timestamp-only caching, auth-directory caching,
   offline-history caching and reuse across IPC awaits remain unvalidated.
 - Recorder: four paired traces compare JSONL bytes and return values, including
   compaction, write failure, event caps, window changes, own movement and marks.

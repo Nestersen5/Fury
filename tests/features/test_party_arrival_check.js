@@ -11,6 +11,7 @@ function fixture({ enabled = true } = {}) {
         getKnownDenick: name => name === 'bobsnick' ? { realIGN: 'Bob' } : null,
         isOwnName: name => name.toLowerCase() === 'self',
         sendChat: message => messages.push(message), playSound: sound => sounds.push(sound),
+        now: () => time,
         setTimer: (fn, delay) => { timers.set(++id, { fn, at: time + delay }); return id; },
         clearTimer: key => timers.delete(key)
     });
@@ -36,7 +37,12 @@ const join = name => `${name} has joined (3/16)!`;
     assert.deepStrictEqual(f.messages[2].extra[1].clickEvent,
         { action: 'run_command', value: '/partycheck dismiss' });
     f.checker.observeChatLine(join('Alice')); // duplicates cannot extend the deadline
-    f.advance(2500); assert.equal(f.sounds.length, 2);
+    f.advance(2500); assert.equal(f.sounds.length, 1);
+    f.checker.refresh(); f.advance(0);
+    assert.equal(f.sounds.length, 1);
+    assert.equal(f.messages.length, 3, 'A refresh cannot repeat the warning early');
+    f.advance(7499); assert.equal(f.sounds.length, 1);
+    f.advance(1); assert.equal(f.sounds.length, 2);
     f.checker.observeChatLine(join('BobsNick'));
     assert(f.messages.at(-1).includes('all current party members'));
     f.advance(10000); assert.equal(f.sounds.length, 2);

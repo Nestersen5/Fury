@@ -55,8 +55,8 @@ const row = (over = {}) => ({
 });
 
 // Build with an explicit audience config and assert the 16-char field budget.
-function build(r, audience = { prefixStat: 'none', suffixStat: 'fkdr' }, prefixBudget = MAX_TEAM_FIELD) {
-    const fields = buildNametagFields(r, { compactTagName, isLikelyBot, priority: 'urchin', audience, prefixBudget });
+function build(r, audience = { prefixStat: 'none', suffixStat: 'fkdr' }, prefixBudget = MAX_TEAM_FIELD, showFreshMarker = false) {
+    const fields = buildNametagFields(r, { compactTagName, isLikelyBot, priority: 'urchin', audience, prefixBudget, showFreshMarker });
     for (const fieldName of ['prefixExtra', 'suffix']) {
         const value = fields[fieldName] || '';
         assert.ok(value.length <= MAX_TEAM_FIELD, `${fieldName} "${value}" exceeds ${MAX_TEAM_FIELD} (${value.length})`);
@@ -133,6 +133,15 @@ assert.deepStrictEqual(
 assert.strictEqual(formatNametagNick('acronyms'), '§c[NICK]', 'nick marker stays light red in acronym mode');
 assert.strictEqual(formatNametagNick('full'), '§c[NICK]', 'nick marker stays fixed in full mode');
 assert.deepStrictEqual(build(row({ name: 'a1b2c3d4e5', isNicked: true })), { prefixExtra: '', suffix: '' }, 'likely-bot nick left vanilla');
+
+const fresh = row({ mode: 'BEDWARS', isFreshBedwarsAccount: true, stats: { stars: 1, fkdr: 0 } });
+const freshAudience = { prefixStat: 'star', suffixStat: 'fkdr' };
+const regularFields = build(fresh, freshAudience);
+assert(regularFields.prefixExtra);
+assert.deepStrictEqual(build(fresh, freshAudience, MAX_TEAM_FIELD, true), { ...regularFields, suffix: ' §d[FRESH]' });
+assert.deepStrictEqual(build({ ...fresh, mode: 'DUELS' }, freshAudience), regularFields);
+assert.deepStrictEqual(build({ ...fresh, lookupFailed: true }, freshAudience, MAX_TEAM_FIELD, true), { prefixExtra: '', suffix: '' });
+assert.deepStrictEqual(build({ ...fresh, isNicked: true }, freshAudience, MAX_TEAM_FIELD, true), { prefixExtra: '', suffix: ' §c[NICK]' });
 
 // --- suffix stat ---
 assert.deepStrictEqual(
@@ -585,6 +594,7 @@ assert.strictEqual(
         lobbyPlayers: new Map([['Steve', info]]), MAX_TEAM_FIELD,
         assignNametagTeamNames, composeBedwarsNametagPrefix,
         clampTeamField: value => value, legacyColorToPacketColor: value => value === '§c' ? 12 : 9,
+        colorValueToCode: value => value === 12 ? '§c' : '§9',
         originalRawTeamNameFor: () => rawTeam,
         isNametagOverlayActiveDuels: () => false, isNametagOverlayActive: () => true,
         isValidPlayerName: () => true, isOwnPlayerName: () => false,
@@ -602,7 +612,7 @@ assert.strictEqual(
         }
     };
     vm.createContext(context);
-    for (const name of ['applyNametagTeamAssignments', 'writeNametagTeam', 'removeNametagTeam', 'syncNametagTeams']) {
+    for (const name of ['applyNametagTeamAssignments', 'writeNametagTeam', 'removeNametagTeam', 'keepHiddenNametagTeam', 'syncNametagTeams']) {
         const start = source.indexOf(`        function ${name}(`);
         assert(start >= 0, `production function ${name} exists`);
         const end = source.indexOf('\n        function ', start + 1);
@@ -636,23 +646,32 @@ assert.strictEqual(
     sync();
     assert.deepStrictEqual(modes(), [1, 0], 'team changes delete the old team and create the replacement');
 
+    const sortTeam = context.nametagTeams.get('steve').teamName;
     tracker.observePlayerEntityPacket({ entityId: 42, metadata: [{ key: 0, value: ENTITY_FLAG_INVISIBLE }] }, { name: 'entity_metadata' });
     sync();
-    assert.deepStrictEqual(modes(), [1], 'invisible players lose the overlay without restoration');
+    assert.deepStrictEqual(modes(), [2, 3], 'invisible players keep their team with hidden properties');
+    assert.strictEqual(currentTeam().team, sortTeam);
+    assert.strictEqual(currentTeam().prefix, '');
+    assert.strictEqual(currentTeam().suffix, '');
+    assert.strictEqual(currentTeam().nameTagVisibility, 'never');
     info.nameTagVisibility = 'always';
     sync();
-    assert.deepStrictEqual(modes(), [], 'server visibility cannot override entity invisibility');
+    assert.deepStrictEqual(modes(), [3], 'server visibility cannot override entity invisibility');
     removedByServer = true;
+    rawTeam = 'Red1';
     tracker.observePlayerEntityPacket({ entityId: 42, metadata: [{ key: 0, value: 0 }] }, { name: 'entity_metadata' });
     sync();
-    assert.deepStrictEqual(modes(), [], 'clearing invisibility cannot override server team removal');
+    assert.deepStrictEqual(modes(), [3], 'clearing invisibility cannot override server team removal');
+    assert.strictEqual(currentTeam().team, sortTeam);
     removedByServer = false;
+    rawTeam = 'Blue1';
     sync();
-    assert.deepStrictEqual(modes(), [0], 'visible, re-teamed players regain the overlay');
+    assert.deepStrictEqual(modes(), [2, 3], 'visible, re-teamed players regain the overlay');
     assert.strictEqual(currentTeam().nameTagVisibility, 'always');
     removedByServer = true;
     sync();
-    assert.deepStrictEqual(modes(), [1], 'server removal alone suppresses an existing overlay');
+    assert.deepStrictEqual(modes(), [2, 3], 'server removal alone suppresses an existing overlay');
+    assert.strictEqual(currentTeam().nameTagVisibility, 'never');
 }
 
 console.log('nametag overlay tests passed');

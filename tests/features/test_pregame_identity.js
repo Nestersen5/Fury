@@ -51,6 +51,17 @@ async function run() {
     assert(collision.data.isNicked, 'a visible nick cannot borrow the stats of an unrelated account with the same name');
     assert.notStrictEqual(collision.data.player.stats.Bedwars.final_kills_bedwars, 1200);
 
+    const { getPlayerDataWithNickDetection } = createStatsLookup({
+        getPlayerData: async () => ({ error: true, errorType: 'aurora_profile_missing', verifiedAccountUuid: 'a'.repeat(32) }),
+        makeUrchinData: () => ({}), makePingData: value => value
+    });
+    nickResponse = await getPlayerDataWithNickDetection('VisibleNick');
+    assert((await lookup('VisibleNick')).data.isNicked, 'Aurora cache misses retain enough verified identity to detect a nick collision');
+    rosterUuid = 'a'.repeat(32);
+    assert((await lookup('VisibleNick')).data.lookupFailed, 'A genuine player with the same UUID can be missing from Aurora');
+    rosterUuid = null;
+    assert(!(await lookup('VisibleNick')).data.isNicked, 'A cache miss alone cannot prove a nick');
+
     detected = true;
     const before = nickRequests.length;
     assert((await lookup('VisibleNick')).data.isNicked);

@@ -39,13 +39,16 @@ const PRESET_SETTING_KEYS = {
         'enderDustReminderEnabled', 'enderDustReminderThreshold',
         'gamblerGeorgeReminderEnabled',
         // Share
-        'shareTagsAuto', 'shareTagsFancy', 'shareTagsTeamSummary', 'shareTagsColorLocal', 'shareTagsMonthlyFkdr', 'shareTagsIncludeTagged',
+        'shareTagsAuto', 'shareTagsFancy', 'shareTagsTeamSummary', 'shareTagsAutoMethod', 'shareTagsColorLocal', 'shareTagsMonthlyFkdr', 'shareTagsIncludeTagged',
         'shareTagsIncludeNicks', 'shareTagsIncludeThreats', 'shareTagsDestination',
         'shareTagsGroupByTeam',
         // Tab stats
         'tabStatsEnabled', 'tabStatsBedwarsMode', 'tabStatsSkywarsMode',
-        'tabStatsShowKillRatio', 'tabStatsShowWinRatio',
-        'tabStatsBedwarsFields', 'tabStatsSkywarsFields', 'tabStatsLabelStyle',
+        'tabStatsShowKillRatio', 'tabStatsShowWinRatio', 'tabStatsShowFirstRush',
+        'tabStatsShowRankedFirstRush',
+        'tabStatsBedwarsFields', 'tabStatsSkywarsFields', 'tabStatsDuelsFields', 'tabStatsTagDisplayMode', 'tabStatsLabelStyle',
+        'tabStatsBedwarsLabelStyle', 'tabStatsSkywarsLabelStyle', 'tabStatsDuelsLabelStyle',
+        'nametagDuelsPrefix', 'nametagDuelsSuffix',
         'tabResourcesEnabled', 'tabResourceTypes', 'tabPhasesEnabled', 'tabPhaseTypes',
         // Nametags
         'nametagOverlayEnabled', 'nametagStarBracketsEnabled', 'nametagTagDisplayMode', 'nametagScope',
@@ -109,10 +112,12 @@ const PROFILE_SETTING_LABELS = {
     nametagOverlayEnabled: 'Name tags',
     nametagStarBracketsEnabled: 'Name tag star brackets',
     nametagTagDisplayMode: 'Name tag tag style',
+    tabStatsTagDisplayMode: 'Tab Stats tag style',
     autoDodgeEnabled: 'Auto Dodge',
     shareTagsAuto: 'Auto Share',
     shareTagsMonthlyFkdr: 'Share monthly FKDR',
     shareTagsTeamSummary: 'Team share summaries',
+    shareTagsAutoMethod: 'Auto share method',
     autoSkinDenickEnabled: 'Skin denick',
     autoStatsDenickEnabled: 'Stats denick',
     lobbyChatStatsEnabled: 'Lobby chat stats',
@@ -141,6 +146,9 @@ const PROFILE_SETTING_LABELS = {
     tabPhasesEnabled: 'Tab phase timers',
     tabPhaseTypes: 'Tab phases',
     tabStatsSkywarsFields: 'SkyWars tab fields',
+    tabStatsDuelsFields: 'Duels tab fields',
+    nametagDuelsPrefix: 'Duels nametag before name',
+    nametagDuelsSuffix: 'Duels nametag after name',
     chatTriggers: 'Chat triggers'
 };
 
@@ -249,6 +257,8 @@ function filterPresetSettings(raw = {}) {
         const value = raw[key];
         if (isAllowedProfileValue(value)) out[key] = cloneProfileValue(value);
     });
+    // Older profiles already specify a sharing method through the Teams flag.
+    if (typeof out.shareTagsTeamSummary === 'boolean' && out.shareTagsAutoMethod === undefined) out.shareTagsAutoMethod = false;
     return out;
 }
 
@@ -389,7 +399,7 @@ function builtInProfiles() {
             autoDodgeEnabled: true,
             autoDodgeMinStars: 700,
             shareTagsIncludeThreats: false,
-            tabStatsBedwarsFields: ['name', 'stars', 'fkdr', 'tags', 'ws'],
+            tabStatsBedwarsFields: ['stars', 'name', 'fkdr', 'tags', 'ws'],
             nametagOverlayEnabled: true,
             nametagTeammatesEnabled: true,
             nametagOthersEnabled: true,

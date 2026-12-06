@@ -149,10 +149,10 @@ async function runScan({ profiles, detectedNicks = [], scanMode = 'threats', sca
             const shareLine = formatLine(row, 'BEDWARS', new Set(['threats']));
             assert.strictEqual(shareLine, fkdrThreat
                 ? `[GREEN] samplename: FKDR: ${fkdr.toFixed(2)}`
-                : `[GREEN] [${stars}✫] samplename`, 'Individual Share uses the real scan reasons');
+                : `[GREEN] [${stars}✫] samplename: FKDR: ${fkdr.toFixed(2)}`, 'Individual Share uses the real scan reasons');
             assert.strictEqual(buildTeamSummaryEntries([row])[0].line, fkdrThreat
                 ? `Green team has ${Math.round(fkdr)} FKDR`
-                : `Green team has ${stars} stars`, 'Team Share uses the same real scan reasons');
+                : `Green team has ${stars} stars (${fkdr.toFixed(2)} FKDR)`, 'Team Share uses the same real scan reasons');
         }
     }
     for (const gameMode of ['BEDWARS', 'SKYWARS']) {

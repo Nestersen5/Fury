@@ -28,7 +28,6 @@ function createHealthServer(deps) {
         proxyStartTime,
         chatTriggerManager,
         globalCache,
-        auroraPingCache,
         getActiveUser,
         getKeys,
         getServerConfigs,
@@ -54,7 +53,6 @@ function createHealthServer(deps) {
         sendChat,
         sendActionBar = null,
         reloadConfig,
-        resetUrchinLookupState,
         logger = console
     } = deps;
 
@@ -83,7 +81,7 @@ function createHealthServer(deps) {
         app.use((req, res, next) => deps.isClosing?.() ? res.status(503).json({ error: 'Fury is stopping.' }) : next());
         app.use(express.json());
 
-        app.get('/health', (req, res) => {
+        app.get('/health', async (req, res) => {
             if ('overlayVisible' in req.query && typeof reportOverlayUiVisible === 'function') {
                 reportOverlayUiVisible(String(req.query.overlayVisible || '') === '1');
             }
@@ -94,10 +92,11 @@ function createHealthServer(deps) {
             let account = null;
             try { account = normalizeAccount(JSON.parse(req.query.sessionAccount || 'null')); } catch {}
             const knownSessionRevision = typeof req.query.sessionRevision === 'string' ? req.query.sessionRevision : null;
-            const sessionReply = includeSessionHistory
-                ? sessionHistoryReply(getSessionHistory(account, 'sessionAccount' in req.query, knownSessionRevision))
-                : { sessionHistory: null };
-            res.json({
+            const history = includeSessionHistory
+                ? await getSessionHistory(account, 'sessionAccount' in req.query, knownSessionRevision)
+                : null;
+            if (res.destroyed) return;
+            const health = {
                 ok: true,
                 uptimeSeconds: Math.floor((Date.now() - proxyStartTime) / 1000),
                 connectionReady: Boolean(activeUser?.upstreamReady),
@@ -149,8 +148,19 @@ function createHealthServer(deps) {
                 // Session snapshots are intentionally left out of the normal
                 // health poll. The launcher asks for this compact projection
                 // only while its Session History page is open.
-                ...sessionReply
-            });
+                ...sessionHistoryReply(history)
+            };
+            if (history?.historyBytes) {
+                // The writer worker already serialized the large field. Send
+                // its bytes directly to avoid a second JSON pass or ETag hash.
+                delete health.sessionHistory;
+                const header = JSON.stringify(health);
+                res.type('json');
+                res.write(header.slice(0, -1) + ',"sessionHistory":');
+                res.write(Buffer.from(history.historyBytes));
+                return res.end('}');
+            }
+            return res.json(health);
         });
 
         app.post('/lobby-spam', (req, res) => {
@@ -201,7 +211,7 @@ function createHealthServer(deps) {
             }
         });
 
-        app.delete('/session/:id', (req, res) => {
+        app.delete('/session/:id', async (req, res) => {
             if (!isLocalRequest(req)) {
                 res.status(403).json({ ok: false, error: 'Saved sessions can only be removed from the local launcher.' });
                 return;
@@ -212,7 +222,7 @@ function createHealthServer(deps) {
             }
             const account = normalizeAccount(req.body?.account);
             if (req.body?.account && !account) return res.status(400).json({ ok: false, error: 'Invalid account.' });
-            const result = removeSession(String(req.params.id || ''), account);
+            const result = await removeSession(String(req.params.id || ''), account);
             if (!result?.removed) {
                 const active = result?.reason === 'active';
                 res.status(active ? 409 : 404).json({
@@ -366,16 +376,7 @@ function createHealthServer(deps) {
             const requestedProfile = req.body?.profile && typeof req.body.profile === 'object' ? req.body.profile : null;
             const profileLabel = String(requestedProfile?.label || '').trim().slice(0, 40);
             const oldCompare = getFeatureCompareSnapshot();
-            const oldKeys = { ...getKeys() };
-
             reloadConfig();
-
-            const newKeys = getKeys();
-            if (['hypixel', 'urchin', 'aurora'].some(key => oldKeys[key] !== newKeys[key])) {
-                globalCache.clear();
-                resetUrchinLookupState();
-                auroraPingCache.clear();
-            }
 
             const newCompare = getFeatureCompareSnapshot();
             const liveFeatureSettingsChanged = JSON.stringify(oldCompare) !== JSON.stringify(newCompare);

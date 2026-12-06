@@ -4,7 +4,7 @@ const assert=require('assert'),fs=require('fs'),path=require('path'),os=require(
 const source=fs.readFileSync(path.join(REPOSITORY_ROOT,'proxy.js'),'utf8');
 const predicate=source.match(/function canAutoAddSocialOverlayPlayer\(type\) \{[\s\S]*?\n        \}/)[0];
 const context=vm.createContext({overlayAutoAddOutsideGamesOnly:true,
-    gameActive:false,currentGamemode:'BEDWARS',isSupportedTabStatsMode:mode=>mode==='BEDWARS'});
+    gameActive:false,currentGamemode:'BEDWARS',activeUser:null,isSupportedTabStatsMode:mode=>mode==='BEDWARS'});
 vm.runInContext(predicate,context);
 for(const type of ['mention','dm','party','trigger']) {
     assert.strictEqual(context.canAutoAddSocialOverlayPlayer(type),true);

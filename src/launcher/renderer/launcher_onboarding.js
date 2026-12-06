@@ -1,55 +1,333 @@
-'use strict';
-function mount({document,node,button,invoke,clipboard,navigate,getState,refresh,skin}) {
-    const grid=document.querySelector('.dashboard-main-grid');
-    const panel=node('section','panel fury-onboarding');grid.prepend(panel);
-    const style=node('link','');style.rel='stylesheet';style.href='src/launcher/styles/launcher_onboarding.css';document.head.append(style);
-    let phase='',pending=false,code='',url='',error='',forceReady=false,lastKey='',generation=0,signature='',connectionError='';
-    const key=()=>getState()?.viewedAccount?.key||'';
-    const stepper=()=>'<div class="fury-onboarding-steps"><h3>In Minecraft</h3><ol>'+['Multiplayer','Add Server','Server Address','Done','Join Server'].map((label,i)=>`<li><b>${i+1}</b><span>${label}</span></li>`).join('')+'</ol></div>';
-    const browserIcon='<svg class="fury-onboarding-browser" viewBox="0 0 80 65" aria-hidden="true"><rect x="3" y="3" width="63" height="48" rx="5"/><path d="M3 16h63M12 10h1m7 0h1m7 0h1"/><path class="accent" d="M50 58H39V36h22m-11-9h23v23M72 28 51 49"/></svg>';
-    function render(){
-        const state=getState(),account=state?.viewedAccount,missing=!account?.hasLogin||account.state==='missing'||account.signInRequired;
-        const completed=key()&&localStorage.getItem('fury-onboarded:'+key())==='yes';
-        const connected=state?.proxyHealth?.connectedAccount;
-        if(state?.proxyHealth?.connectionReady&&connected&&account?.name?.toLowerCase()===connected.toLowerCase()) {localStorage.setItem('fury-onboarded:'+key(),'yes');forceReady=false;}
-        if(!pending){phase=error?'error':missing?'welcome':forceReady||(!completed&&!state?.sessionHistory?.sessions?.length)?'ready':'hidden';}
-        panel.hidden=phase==='hidden';panel.dataset.phase=phase;grid.classList.toggle('fury-onboarding-active',!panel.hidden);
-        if(panel.hidden)return;
-        const nextSignature=JSON.stringify([phase,code,url,error,connectionError,key(),account?.name,state?.settings?.server?.proxyDirectPort]);
-        if(nextSignature===signature)return;signature=nextSignature;
-        panel.replaceChildren();
-        if(pending){
-            panel.append(node('div','',browserIcon+'<h2>Finish signing in in your browser</h2>'));
-            if(code){
-                panel.append(node('p','fury-onboarding-label','Sign-in code'),node('strong','fury-onboarding-code',code));
-                panel.append(button('Copy code',()=>{clipboard.writeText(code);},'fury-onboarding-secondary'));
+﻿'use strict';
+
+const PROGRESS = 'fury-setup-step-v1';
+const STEPS = ['microsoft', 'hypixel', 'urchin', 'aurora', 'minecraft'];
+const PROVIDERS = {
+    hypixel: {
+        name: 'Hypixel',
+        copy: 'Add a key to <strong>look up player stats and guilds</strong> in Fury. You can still <strong>play and track your games</strong> if you skip.',
+        link: ['Get your API key from the Hypixel Developer Dashboard', 'https://developer.hypixel.net/dashboard/']
+    },
+    urchin: {
+        name: 'Urchin',
+        copy: 'See <strong>Urchin player tags</strong>. Run <strong><code>/dashboard</code></strong> in the Urchin Discord. If you added Urchin to your Discord apps, you can also run it in another server or a DM. Copy your <strong>Personal Key</strong>.',
+        link: ['Open Urchin', 'https://urchin.gg/'],
+        example: 'Urchin Discord example showing the dashboard command and where to reveal the Personal Key.'
+    },
+    aurora: {
+        name: 'Aurora',
+        copy: 'Unlock <strong>ping history</strong> and <strong>Denick lookups</strong>. Add Vega to your Discord apps, then run <strong><code>/api view</code></strong> in a DM with the bot. Copy the <strong>Aurora API Key</strong> from its reply and paste it here.',
+        link: ['Open Vega on Discord', 'https://discord.com/oauth2/authorize?client_id=1244205279697174539'],
+        example: 'Vega Discord example showing the /api view command and highlighting the Aurora API Key to copy.'
+    }
+};
+
+function mount({document, node, button, invoke, clipboard, navigate, getState, refresh, openExternal}) {
+    const grid = document.querySelector('.dashboard-main-grid');
+    const panel = node('section', 'fury-onboarding');
+    panel.setAttribute('aria-labelledby', 'fury-setup-title');
+    grid.prepend(panel);
+    const style = node('link', '');
+    style.rel = 'stylesheet';
+    style.href = 'src/launcher/styles/launcher_onboarding.css';
+    document.head.append(style);
+    const win = document.defaultView;
+    const storage = win.localStorage;
+    let progress = storage.getItem(PROGRESS);
+    let authPending = false;
+    let authError = '';
+    let code = '';
+    let url = '';
+    let savedServers = false;
+    let signature = '';
+    let lastAccountKey;
+
+    function setProgress(step) {
+        progress = step;
+        storage.setItem(PROGRESS, step);
+    }
+
+    function focusTitle() {
+        panel.querySelector('h2')?.focus();
+    }
+
+    function move(step) {
+        setProgress(step);
+        render();
+        if (step === 'done') grid.querySelector('.da-dashboard-start')?.focus({preventScroll: true});
+        else focusTitle();
+    }
+
+    function send(name) {
+        document.dispatchEvent(new win.CustomEvent(name));
+    }
+
+    function illustration(name, alt) {
+        const figure = node('figure', 'fury-setup-example fury-setup-example-' + name);
+        const image = node('img', '');
+        image.src = 'assets/onboarding/' + name + '.webp';
+        image.alt = alt;
+        figure.append(image);
+        if (name === 'microsoft') {
+            const example = node('span', 'fury-setup-example-code', 'K7M4Q9TX');
+            example.setAttribute('aria-hidden', 'true');
+            figure.append(example);
+        }
+        if (name === 'minecraft') {
+            for (let row = 0; row < 3; row++) {
+                const logo = node('img', 'fury-setup-server-logo');
+                logo.src = 'assets/fury-server-icon.png';
+                logo.alt = '';
+                logo.style.top = (6 + row * 32) + '%';
+                figure.append(logo);
             }
-            panel.append(node('span','fury-onboarding-spinner'),node('p','fury-onboarding-muted',code?'Waiting for sign-in\u2026':'Preparing Microsoft sign-in\u2026'));
-            const actions=node('div','fury-onboarding-actions');
-            const open=button('Open browser again',()=>document.dispatchEvent(new CustomEvent('onboarding-open-browser',{detail:url})),'primary');open.disabled=!url;
-            const cancel=button('Cancel',async()=>{if(!pending)return;cancel.disabled=true;await invoke('auth:microsoft-cancel');},'fury-onboarding-secondary');actions.append(open,cancel);panel.append(actions);
-        }else if(phase==='ready'){
-            panel.append(node('p','fury-onboarding-success','\u2713 &nbsp; Account connected'));
-            const identity=node('div','fury-onboarding-identity');const head=node('span','fury-avatar');head.innerHTML=skin(account,44);identity.append(head,node('strong','',account?.name||''));panel.append(identity,node('h2','',"You\u2019re ready to connect"));
-            const address=node('div','fury-onboarding-address');const value=node('input','');value.readOnly=true;value.value=`localhost:${state?.settings?.server?.proxyDirectPort||25565}`;value.setAttribute('aria-label','Minecraft server address');
-            const copy=button('Copy address',async()=>{copy.disabled=true;try{if(!getState()?.services?.proxy?.running)await invoke('service:start','proxy');clipboard.writeText(value.value);copy.textContent='Copied';await refresh();}catch(e){connectionError=e.message;render();}finally{copy.disabled=false;}},'primary');address.append(value,copy);panel.append(address,node('p','fury-onboarding-muted','Copy and use the address in Minecraft when adding a new multiplayer server.'),node('div','',stepper()));
-            if(connectionError){const note=node('p','fury-onboarding-muted');note.textContent=connectionError;note.setAttribute('role','alert');panel.append(note);}
-        }else{
-            panel.append(node('span','fury-onboarding-badge','Sign-in required'),node('h2','',error?'Sign-in could not be completed':'Sign in to Minecraft'));
-            const description=node('p','fury-onboarding-muted');description.textContent=error||'Connect the Microsoft account you use to play Minecraft before joining through Fury.';description.setAttribute('role','status');panel.append(description);
-            panel.append(button(error?'Try again':'Sign in with Microsoft',()=>start(account),'primary fury-onboarding-signin'));
-            panel.append(node('p','fury-onboarding-muted','Your browser will open to complete sign-in.'));
-            panel.append(node('ol','fury-onboarding-intro','<li><b>1</b> Sign in</li><li><b>2</b> Copy server address</li><li><b>3</b> Join in Minecraft</li>'));
+        }
+        return figure;
+    }
+
+    function heading(title, step, optional = false) {
+        if (step) {
+            panel.append(node('p', 'fury-setup-step',
+                'Step ' + (STEPS.indexOf(step) + 1) + ' of ' + STEPS.length + (optional ? ' · Optional' : '')));
+        }
+        const label = node('h2', '', title);
+        label.id = 'fury-setup-title';
+        label.tabIndex = -1;
+        panel.append(label);
+    }
+
+    function layout(copy, example) {
+        const content = node('div', example ? 'fury-setup-content fury-setup-split' : 'fury-setup-content');
+        content.append(copy);
+        if (example) content.append(example);
+        panel.append(content);
+    }
+
+    function showMicrosoft(account, wizard, missing) {
+        heading('Sign in with Microsoft', wizard ? 'microsoft' : null);
+        const content = node('div', '');
+        const message = node('p', 'fury-onboarding-muted',
+            'Fury needs your Microsoft sign-in so it can <strong>connect you to Hypixel with your Minecraft account</strong>.');
+        content.append(message);
+        const status = node('p', 'fury-onboarding-muted');
+        status.setAttribute('role', 'status');
+        if (authPending) {
+            status.textContent = code ? 'Waiting for sign-in in your browser…' : 'Preparing Microsoft sign-in…';
+            if (code) {
+                const value = node('strong', 'fury-onboarding-code');
+                value.textContent = code;
+                content.append(value, button('Copy code', () => clipboard.writeText(code)));
+            }
+            content.append(status);
+            const actions = node('div', 'fury-setup-actions');
+            const reopen = button('Open browser again', () => {
+                document.dispatchEvent(new win.CustomEvent('onboarding-open-browser', {detail: url}));
+            }, 'primary');
+            reopen.disabled = !url;
+            const cancel = button('Cancel', async () => {
+                cancel.disabled = true;
+                try {
+                    await invoke('auth:microsoft-cancel');
+                } catch {
+                    status.textContent = 'Could not cancel sign-in. Try again.';
+                    cancel.disabled = false;
+                }
+            });
+            actions.append(reopen, cancel);
+            content.append(actions);
+        } else if (missing || authError) {
+            if (authError) {
+                status.textContent = authError;
+                content.append(status);
+            }
+            content.append(button(authError ? 'Try again' : 'Sign in with Microsoft', () => start(account), 'primary'));
+        } else {
+            status.textContent = 'Signed in as ' + (account.name || 'your Minecraft account') + '.';
+            content.append(status, button('Continue', () => move('hypixel'), 'primary'));
+        }
+        layout(content, illustration('microsoft', 'Microsoft browser example showing where to paste the sign-in code from Fury.'));
+    }
+
+    function showProvider(provider, hasKey) {
+        const {name, copy, link, example} = PROVIDERS[provider];
+        const index = STEPS.indexOf(provider);
+        const next = STEPS[index + 1];
+        heading(name + ' API key', provider, true);
+        const content = node('div', '');
+        content.append(node('p', 'fury-onboarding-muted', copy));
+        const form = node('form', 'fury-setup-api');
+        const status = node('p', 'fury-setup-status');
+        status.setAttribute('role', 'status');
+        if (link) {
+            const anchor = node('a', 'fury-setup-link', link[0] + ' ↗');
+            anchor.href = link[1];
+            anchor.addEventListener('click', async event => {
+                event.preventDefault();
+                try {
+                    await openExternal(link[1]);
+                } catch {
+                    status.textContent = 'Could not open the website.';
+                }
+            });
+            content.append(anchor);
+        }
+        const label = node('label', '', name + ' API key');
+        const input = node('input', '');
+        input.id = 'fury-setup-api-key';
+        label.htmlFor = input.id;
+        input.type = 'password';
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.placeholder = hasKey ? 'Paste a replacement key' : 'Paste API key';
+        const submit = node('button', 'primary', 'Submit');
+        submit.type = 'submit';
+        const fields = node('div', 'fury-setup-actions fury-setup-fields');
+        fields.append(input, submit);
+        form.append(label, fields, status);
+        content.append(form);
+        layout(content, example ? illustration(provider, example) : null);
+
+        const footer = node('footer', 'fury-setup-footer');
+        const back = button('Back', () => move(STEPS[index - 1]));
+        const skip = button(hasKey ? 'Continue with saved key' : 'Skip for now', () => move(next));
+        footer.append(back, skip);
+        panel.append(footer);
+
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            if (submit.disabled) return;
+            const key = input.value.trim();
+            if (!key) {
+                status.textContent = 'Paste an API key to continue.';
+                input.focus();
+                return;
+            }
+            const controls = [input, submit, back, skip];
+            controls.forEach(control => { control.disabled = true; });
+            status.textContent = 'Checking your key…';
+            try {
+                const result = await invoke('api-key:test', {provider, key});
+                if (!panel.contains(form)) return;
+                if (!result?.ok || result.state === 'rate limited') {
+                    status.textContent = result?.state === 'rate limited'
+                        ? 'The service is busy. Try again in a moment.'
+                        : result?.detail || 'Could not verify this key. Try again.';
+                    return;
+                }
+                await invoke('settings:save-patch', {keys: {[provider]: key}});
+                storage.setItem('fury-api-last-success-' + provider, String(Date.now()));
+                if (progress === provider) move(next);
+                void refresh();
+            } catch {
+                status.textContent = 'Could not save your key. Try again.';
+            } finally {
+                controls.forEach(control => { control.disabled = false; });
+                if (panel.contains(form)) input.focus();
+            }
+        });
+    }
+
+    function showMinecraft() {
+        heading('Add Fury servers', 'minecraft');
+        const copy = node('div', '');
+        const message = savedServers
+            ? 'Fury servers are ready. Refresh <strong>Multiplayer</strong> to see them.'
+            : 'Add Fury’s servers to your <strong>Minecraft Multiplayer</strong> list.';
+        copy.append(node('p', 'fury-onboarding-muted', message));
+        if (!savedServers) {
+            const add = button('Add Fury servers', () => send('fury-setup-open-minecraft'), 'primary');
+            add.setAttribute('aria-haspopup', 'dialog');
+            add.setAttribute('aria-controls', 'minecraft-setup-dialog');
+            copy.append(add);
+        }
+        layout(copy, illustration('minecraft', 'Example Minecraft Multiplayer list showing the three Fury server entries.'));
+        const footer = node('footer', 'fury-setup-footer');
+        footer.append(button('Back', () => move('aurora')),
+            button(savedServers ? 'Finish setup' : 'Set up later', () => move('done'), savedServers ? 'primary' : ''));
+        panel.append(footer);
+    }
+
+    function render() {
+        const state = getState();
+        const account = state?.viewedAccount;
+        const missing = !account?.hasLogin || account.state === 'missing' || account.signInRequired;
+        if (!authPending && lastAccountKey !== account?.key) authError = '';
+        lastAccountKey = account?.key;
+        if (state && progress !== 'done' && !STEPS.includes(progress)) {
+            const existing = (state.accountCatalog || []).some(item => item.hasLogin)
+                || Boolean(state.sessionHistory?.sessions?.length)
+                || (account?.key && storage.getItem('fury-onboarded:' + account.key) === 'yes');
+            setProgress(existing || !missing ? 'done' : 'microsoft');
+        }
+        const wizard = STEPS.includes(progress);
+        const step = authPending || authError || missing ? 'microsoft' : progress;
+        const visible = Boolean(state && (wizard || authPending || authError || missing));
+        panel.hidden = !visible;
+        grid.classList.toggle('fury-onboarding-active', visible && wizard);
+        if (!visible) {
+            if (signature) {
+                signature = '';
+                panel.replaceChildren();
+            }
+            return;
+        }
+        const hasKey = Boolean(state.settings?.keys?.[step]);
+        const nextSignature = JSON.stringify([step, wizard, missing, authPending, authError, code, url, account?.key, hasKey, savedServers]);
+        if (nextSignature === signature) return;
+        signature = nextSignature;
+        panel.replaceChildren();
+        if (step === 'microsoft') showMicrosoft(account, wizard, missing);
+        else if (step === 'minecraft') showMinecraft();
+        else showProvider(step, hasKey);
+    }
+
+    async function start(account = null) {
+        if (authPending) return;
+        navigate('dashboard');
+        authPending = true;
+        authError = '';
+        code = '';
+        url = '';
+        render();
+        try {
+            await invoke('auth:microsoft-login', account?.username || account?.name || '');
+            if (progress === 'microsoft') setProgress('hypixel');
+        } catch (error) {
+            if (!/cancelled/i.test(error.message)) authError = error.message;
+        } finally {
+            await refresh();
+            authPending = false;
+            code = '';
+            url = '';
+            render();
+            focusTitle();
         }
     }
-    async function start(account=null){
-        if(pending)return;
-        navigate('dashboard');pending=true;phase='waiting';code='';url='';error='';const run=++generation;render();
-        try{await invoke('auth:microsoft-login',account?.username||account?.name||'');forceReady=true;}
-        catch(e){if(!/cancelled/i.test(e.message))error=e.message;}
-        finally{if(run===generation){code='';url='';await refresh();pending=false;lastKey=key();signature='';render();}}
-    }
-    document.addEventListener('onboarding-code',event=>{if(!pending)return;code=event.detail?.code||'';url=event.detail?.directUrl||event.detail?.url||'';render();});
-    return {start,update(){const current=key();if(current!==lastKey&&!pending){error='';forceReady=false;lastKey=current;}render();}};
+
+    document.addEventListener('onboarding-code', event => {
+        if (!authPending) return;
+        event.preventDefault();
+        code = event.detail?.code || '';
+        url = event.detail?.directUrl || event.detail?.url || '';
+        render();
+    });
+    document.addEventListener('fury-setup-minecraft-ready', () => {
+        if (progress !== 'minecraft') return;
+        savedServers = true;
+        render();
+        focusTitle();
+    });
+    document.addEventListener('fury-setup-reopen', () => {
+        if (authPending || progress !== 'done') {
+            navigate('dashboard');
+            return;
+        }
+        authError = '';
+        savedServers = false;
+        navigate('dashboard');
+        move('microsoft');
+    });
+    return {start, update: render};
 }
-module.exports={mount};
+
+module.exports = {mount};

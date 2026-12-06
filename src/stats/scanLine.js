@@ -1,5 +1,6 @@
 'use strict';
 
+const { isAccountName } = require('../denick/identity');
 const { formatBedwarsPrestige, formatSkyWarsLevel } = require('./format');
 const { getFkdrColor, getKdrColor, getWlrColor, getWsColor } = require('./colors');
 
@@ -15,7 +16,11 @@ function getBedwarsScanStats(player = {}) {
 
 // Keep automatic denick results and /scan on the same compact stat line.
 function formatBedwarsScanLine({ stars = 0, fkdr = 0, wlr = 0, ws = 0 }, name, marker = '§a✔') {
-    return `${formatBedwarsPrestige(stars)} ${name}§r ${marker}  §fFKDR: ${getFkdrColor(fkdr)}${fkdr.toFixed(2)}§r  §fWLR: ${getWlrColor(wlr)}${wlr.toFixed(2)}§r  §fWS: ${getWsColor(ws)}${ws}§r`;
+    const streak = ws === null ? '' : `  \u00a7fWS: ${getWsColor(ws)}${ws}\u00a7r`;
+    const prestige = stars === null ? '' : `${formatBedwarsPrestige(stars)} `;
+    const finalRatio = fkdr === null ? '' : `  §fFKDR: ${getFkdrColor(fkdr)}${fkdr.toFixed(2)}§r`;
+    const winRatio = wlr === null ? '' : `  §fWLR: ${getWlrColor(wlr)}${wlr.toFixed(2)}§r`;
+    return `${prestige}${name}§r ${marker}${finalRatio}${winRatio}${streak}`;
 }
 
 function formatSkywarsScanLine({ skyLevel, kdr = 0, wlr = 0, ws = 0 }, name) {
@@ -60,19 +65,28 @@ function formatDenickStatComparison(targets = {}, candidate = {}) {
 
 // Live and simulated matches use the same JSON component, including the
 // existing interactive tag components and their provider-owned metadata.
-function formatAutoDenickMatch(name, candidate, _targets, { confirmed = false, unavailable = false, getInteractiveTags }) {
+function formatAutoDenickMatch(name, candidate, _targets, { confirmed = false, early = false, unavailable = false, getInteractiveTags }) {
     const realName = candidate.displayName || candidate.realName || candidate.name;
     const color = confirmed ? '§a' : '§e';
     const marker = confirmed ? '§a✔' : '§e?';
     const identity = `§c${name} §8(${color}${realName}§8)`;
     const message = {
-        text: confirmed ? '§b[AutoDenick] §aConfirmed match: ' : '',
+        text: confirmed ? '§b[AutoDenick] §aConfirmed match: ' : early ? '§b[AutoDenick] §ePossible match: ' : '',
         extra: [
             { text: unavailable ? `${identity}§r ${marker}` : formatBedwarsScanLine(candidate.scanStats, identity, marker) },
             ...getInteractiveTags(candidate.urchin, realName)
         ]
     };
     if (unavailable) message.extra.push({ text: ' §7| Stats unavailable right now.' });
+    if (!confirmed && isAccountName(name) && isAccountName(realName)
+        && name.toLowerCase() !== realName.toLowerCase()) {
+        message.extra.push({
+            text: ' §8| §a[Save match]',
+            hoverEvent: { action: 'show_text', value: `Review and save ${name} as ${realName}` },
+            clickEvent: { action: 'suggest_command', value: `/denick add ${name} ${realName}` }
+        });
+    }
+    message.extra.push({ text: ` | Kill message: ${candidate.killMessage || 'Unknown'}`, color: 'gray' });
     return message;
 }
 
@@ -91,7 +105,7 @@ function formatAutoDenickNotice(kind, name, stage) {
     const prefix = '§b[AutoDenick] §7';
     if (kind === 'unconfirmed') return `${prefix}Could not confidently denick §c${name} §7using their finals and beds.`;
     if (kind === 'error') return `${prefix}Could not check §c${name} §7right now.`;
-    if (kind === 'keys') return `${prefix}Could not check §c${name}§7. Check your Hypixel and Aurora API keys.`;
+    if (kind === 'keys') return `${prefix}Could not check §c${name}§7. Check your Aurora API key.`;
     throw new Error(`Unknown AutoDenick notice: ${kind}`);
 }
 

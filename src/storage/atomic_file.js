@@ -2,9 +2,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { publicationStamp } = require('./filePublication');
+const { publicationStamp, readPublicationStamp } = require('./filePublication');
 
-async function writeFileAtomic(filePath, data, encoding = 'utf8', { publication = false } = {}) {
+async function writeFileAtomic(filePath, data, encoding = 'utf8', { publication = false, expectedStamp = null } = {}) {
     const directory = path.dirname(filePath);
     const tempPath = path.join(
         directory,
@@ -17,6 +17,9 @@ async function writeFileAtomic(filePath, data, encoding = 'utf8', { publication 
         const receipt = publication
             ? { version: 1, stamp: publicationStamp(await fs.promises.stat(tempPath, { bigint: true })) }
             : undefined;
+        if (expectedStamp !== null && readPublicationStamp(filePath) !== expectedStamp) {
+            throw new Error('File changed externally before publication.');
+        }
         await fs.promises.rename(tempPath, filePath);
         return receipt;
     } catch (error) {

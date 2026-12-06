@@ -6,7 +6,13 @@
 const VERSION = 1;
 const SESSION_FIELDS = Object.freeze(['id', 'uuid', 'name', 'startedAt', 'lastSeen', 'endedAt', 'active', 'durationMs', 'modes']);
 const GAME_FIELDS = Object.freeze(['id', 'mode', 'verificationStatus', 'result', 'opponents']);
-const pick = (source, fields) => Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
+function pick(source, fields) {
+    const result = {};
+    for (const key of fields) {
+        if (Object.hasOwn(source, key)) result[key] = source[key];
+    }
+    return result;
+}
 
 function compactHistory(history, revision) {
     return {
@@ -14,10 +20,11 @@ function compactHistory(history, revision) {
         revision,
         history: {
             // Identity, dates and modes feed session cards; games feed filters.
-            sessions: (history.sessions || []).map(session => ({
-                ...pick(session, SESSION_FIELDS),
-                games: (session.games || []).map(game => pick(game, GAME_FIELDS))
-            })),
+            sessions: (history.sessions || []).map(session => {
+                const card = pick(session, SESSION_FIELDS);
+                card.games = (session.games || []).map(game => pick(game, GAME_FIELDS));
+                return card;
+            }),
             // This is already the existing calendar projection. Preserve it
             // intact, including sessions outside the detail retention limit.
             calendarSessions: history.calendarSessions || []

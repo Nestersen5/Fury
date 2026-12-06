@@ -348,6 +348,9 @@ function createKillMessages({
             .replace(/^killmsg[_\s-]*/i, '')
             .replace(/^active[_\s-]*/i, '')
             .replace(/_/g, ' ');
+        const key = normalizeCosmeticKey(cleaned);
+        if (key === 'random' || key === 'randomcosmetic') return 'Random';
+        if (key === 'randomfavorite' || key === 'randomfavoritecosmetic') return 'Random Favorite';
         return canonicalKillMessageName(cleaned);
     }
 

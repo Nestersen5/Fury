@@ -75,6 +75,15 @@ async function scenario(mode) {
         lastVersion: mode.startsWith('welcome') ? '1.1.0' : installed, seen: mode.startsWith('welcome') ? [] : [installed]
     }));
     fs.writeFileSync(path.join(profile, 'features_config.json'), JSON.stringify({ apiKillSwitchEnabled: true }));
+    const account = { uuid: 'a'.repeat(32), name: 'UpdateFixture' };
+    require('../src/reminders/rememberedAccount').createReminderAccountStore(path.join(profile, 'launcher_data', 'reminders')).remember(account.uuid, account.name);
+    const authDirectory = path.join(profile, 'auth_tokens', account.name);
+    fs.mkdirSync(authDirectory, { recursive: true });
+    const token = 'fixture.' + Buffer.from(JSON.stringify({ profiles: { mc: account.uuid },
+        pfd: [{ type: 'mc', id: account.uuid, name: account.name }] })).toString('base64url') + '.fixture';
+    fs.writeFileSync(path.join(authDirectory, 'fixture_mca-cache.json'), JSON.stringify({
+        mca: { access_token: token, obtainedOn: Date.now(), expires_in: 86400 }
+    }));
     const [debug, cosmetic, blocked] = await unusedPorts(3);
     const env = cleanEnvironment(profile, root, cosmetic, blocked); env.NODE_BINARY = process.execPath;
     if (mode !== 'dev-disabled') {

@@ -61,12 +61,12 @@ const statRows = [
     { name: 'FkdrOnly', team: 'BLUE', isThreat: true, starThreat: false, fkdrThreat: true, stars: 1200, fkdr: 6.7 },
     { name: 'BothStats', team: 'GREEN', isThreat: true, starThreat: true, fkdrThreat: true, stars: 1200, fkdr: 6.7 }
 ];
-const statLines = ['Red team has 1200 stars', 'Blue team has 7 FKDR', 'Green team has 7 FKDR'];
+const statLines = ['Red team has 1200 stars (6.70 FKDR)', 'Blue team has 7 FKDR', 'Green team has 7 FKDR'];
 assert.deepStrictEqual(buildTeamSummaryEntries(statRows).map(entry => entry.line), statLines);
 const mixedStats = buildTeamSummaryEntries(statRows.map(row => ({ ...row, team: 'RED' })), include, true)[0];
-assert.strictEqual(mixedStats.line, 'Red team has 1200 stars, 7 FKDR, 7 FKDR');
+assert.strictEqual(mixedStats.line, 'Red team has 1200 stars (6.70 FKDR), 7 FKDR, 7 FKDR');
 assert.strictEqual(extractText(mixedStats.component), mixedStats.line);
-assert.strictEqual(buildTeamSummaryEntries([{ ...statRows[0], team: null }])[0].line, '[UNKNOWN] [1200✫] StarsOnly');
+assert.strictEqual(buildTeamSummaryEntries([{ ...statRows[0], team: null }])[0].line, '[UNKNOWN] [1200✫] StarsOnly: FKDR: 6.70');
 
 function harness(extra = {}) {
     const { clock } = fixture(), filename = require.resolve('../../src/overlay/shareTags'), module = { exports: {} };
@@ -166,6 +166,86 @@ function harness(extra = {}) {
     await skywars.clock.until(1000); await skyDone;
     assert.ok(skywars.messages[0].message.includes('SkyPlayer') && skywars.messages[0].message.includes('KDR 5.00'), 'SkyWars retains individual messages');
 
+    // Auto waits for a full count, preserves named lines for small shares,
+    // and gives the snapshot and streaming paths the same four-line budget.
+    const threats = Array.from({ length: 6 }, (_, i) => ({
+        name: `Threat${i + 1}`, team: i < 4 ? 'RED' : i === 4 ? 'BLUE' : 'GREEN',
+        isThreat: true, fkdr: 20 - i, sortValue: 20 - i, monthlyFkdr: 4
+    }));
+    const autoSnapshot = gameMode => ({ at: Date.now(), gameMode, results: threats });
+    const auto = harness({ shareTagsAutoMethod: true, lastScanResults: autoSnapshot('BEDWARS') });
+    const autoStream = auto.b.createStream({}, { gameMode: 'BEDWARS', includeSet: ['threats'] });
+    threats.slice(0, 4).forEach(autoStream.onRow);
+    autoStream.onTeam('RED', threats.slice(0, 4));
+    await auto.clock.until(1000);
+    assert.strictEqual(auto.messages.length, 0, 'a finished team does not spend the global budget early');
+    threats.slice(4).reverse().forEach(autoStream.onRow);
+    const autoDone = autoStream.end();
+    assert.strictEqual(autoStream.end(), autoDone, 'ending twice reuses the same broadcast');
+    await auto.clock.until(2400);
+    assert.strictEqual((await autoDone).sent, 4);
+    const autoLines = auto.messages.map(row => row.message);
+    assert(autoLines[0].includes('Threat1') && autoLines[0].includes('MFKDR'));
+    assert.strictEqual(autoLines[1], '/pc Red team has 19 FKDR, 18 FKDR, 17 FKDR');
+    assert(autoLines[2].includes('Threat5') && autoLines[3].includes('Threat6'));
+    assert(auto.messages.slice(1).every((line, i) => line.at - auto.messages[i].at === 400));
+    assert(auto.echoes.every(entry => extractText(entry.component) === entry.line));
+    const autoManual = auto.b.broadcast({}, { includeSet: ['threats'] });
+    await auto.clock.until(4000); await autoManual;
+    assert.deepStrictEqual(auto.messages.slice(4).map(row => row.message), autoLines);
+
+    const small = harness({ shareTagsAutoMethod: true });
+    const smallStream = small.b.createStream({}, { gameMode: 'BEDWARS', includeSet: ['threats'] });
+    for (const name of ['Self', 'Friend', 'HiddenFriend']) smallStream.onRow({ ...threats[0], name });
+    smallStream.onRow(rows[5]); // nick-only, filtered out
+    smallStream.onRow({ ...threats[0], name: 'Failed', lookupFailed: true });
+    threats.slice(0, 4).forEach(smallStream.onRow);
+    const smallDone = smallStream.end();
+    await small.clock.until(1600); await smallDone;
+    assert(small.messages.every((row, i) => row.message.includes(`Threat${i + 1}`) && row.message.includes('MFKDR')));
+    assert.strictEqual(small.messages.length, 4, 'four eligible players on one team all get individual details');
+
+    const priority = harness({ shareTagsAutoMethod: true, lastScanResults: {
+        ...autoSnapshot('BEDWARS'),
+        results: threats.slice(0, 5).map((row, i) => ({ ...row, team: i < 3 ? 'RED' : 'BLUE' }))
+    } });
+    const priorityDone = priority.b.broadcast({});
+    await priority.clock.until(1600); await priorityDone;
+    assert(priority.messages.slice(0, 3).every((row, i) => row.message.includes(`Threat${i + 1}`)));
+    assert.strictEqual(priority.messages[3].message, '/pc Blue team has 17 FKDR, 16 FKDR', 'group lower-ranked players when the savings are equal');
+
+    for (const gameMode of ['BEDWARS', 'SKYWARS']) {
+        const snapshot = autoSnapshot(gameMode);
+        snapshot.results = threats.map((row, i) => ({
+            ...row, team: ['RED', 'BLUE', 'GREEN', 'PINK', null, null][i], kdr: row.fkdr
+        }));
+        const overflow = harness({ shareTagsAutoMethod: true, shareTagsDestination: 'all', lastScanResults: snapshot });
+        const overflowDone = overflow.b.broadcast({});
+        await overflow.clock.until(1600);
+        const outcome = await overflowDone;
+        assert(outcome.truncated && outcome.sent === 4);
+        assert(overflow.messages.slice(0, 3).every((row, i) => row.message.startsWith('/ac ') && row.message.includes(`Threat${i + 1}`)));
+        assert.strictEqual(overflow.messages[3].message, '/ac +3 more players');
+    }
+    const mixed = harness({ shareTagsAutoMethod: true, lastScanResults: {
+        ...autoSnapshot('BEDWARS'),
+        results: threats.map((row, i) => ({ ...row, team: ['RED', 'RED', 'BLUE', 'GREEN', 'PINK', null][i] }))
+    } });
+    const mixedDone = mixed.b.broadcast({});
+    await mixed.clock.until(1600); await mixedDone;
+    assert.strictEqual(mixed.messages[0].message, '/pc Red team has 20 FKDR, 19 FKDR');
+    assert.strictEqual(mixed.messages[3].message, '/pc +2 more players', 'a summary counts the players it represents');
+
+    const leaving = harness({ shareTagsAutoMethod: true });
+    let stillActive = true;
+    const leavingStream = leaving.b.createStream({}, { gameMode: 'BEDWARS', isStillActive: () => stillActive });
+    threats.forEach(leavingStream.onRow);
+    const leavingDone = leavingStream.end();
+    await leaving.clock.until(10);
+    stillActive = false;
+    await leaving.clock.until(1600); await leavingDone;
+    assert.strictEqual(leaving.messages.length, 1, 'leaving a game stops the remaining messages');
+
     // Settings round-trip through the actual disk writer/bootstrap parser and
     // profile allowlist, while existing Fancy Share choices remain intact.
     const config = require('../../app_config'), original = config.paths.features;
@@ -184,9 +264,15 @@ function harness(extra = {}) {
         config.saveFeatureSettings({});
         assert.strictEqual(loader.parseFeatureConfig().shareTagsTeamSummary, false);
         const { filterPresetSettings } = require('../../src/profiles/profileStore');
-        assert.strictEqual(filterPresetSettings({ shareTagsTeamSummary: true }).shareTagsTeamSummary, true);
+        assert.deepStrictEqual(filterPresetSettings({ shareTagsTeamSummary: true }), { shareTagsTeamSummary: true, shareTagsAutoMethod: false });
+        config.saveFeatureSettings({ shareTagsTeamSummary: true, shareTagsAutoMethod: true });
+        config.saveFeatureSettings({});
+        assert.strictEqual(loader.parseFeatureConfig().shareTagsAutoMethod, true);
+        assert.strictEqual(filterPresetSettings({ shareTagsTeamSummary: true, shareTagsAutoMethod: true }).shareTagsAutoMethod, true);
     } finally { config.paths.features = original; fs.rmSync(directory, { recursive: true, force: true }); }
+    h.b.setTeamSummary('auto'); assert.strictEqual(h.b.getSettings().autoMethod, true);
     h.b.setTeamSummary(false); assert.strictEqual(h.b.getSettings().teamSummary, false);
+    assert.strictEqual(h.b.getSettings().autoMethod, false);
     h.b.setTeamSummary(true); assert.strictEqual(h.b.getSettings().teamSummary, true);
     console.log('Share team summary checks passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

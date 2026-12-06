@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { once } = require('node:events');
 const mc = require('minecraft-protocol');
 const { extractText } = require('../../features/minecraft_chat');
 const { unusedPorts, cleanEnvironment, startChild, stopChild, assertRunning, eventually, getJson } = require('../../scripts/smoke_packaged_app');
@@ -78,6 +79,12 @@ require(${JSON.stringify(require.resolve('axios'))}).defaults.adapter=async conf
     const requests = () => fs.existsSync(requestLog) ? fs.readFileSync(requestLog, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
     const choices = rewardId => chat.flatMap(row => row.extra || []).filter(part => part.text === '[CLAIM]'
         && part.clickEvent?.value.includes(rewardId));
+    const complete = async input => {
+        const reply = once(player, 'tab_complete', { signal: AbortSignal.timeout(5000) });
+        player.write('tab_complete', { text: input, block: null });
+        const [packet] = await reply;
+        return packet.matches;
+    };
     const open = async () => {
         windowId++;
         peer.write('open_window', { windowId, inventoryType: 'minecraft:chest', slotCount: 27,
@@ -98,6 +105,7 @@ require(${JSON.stringify(require.resolve('axios'))}).defaults.adapter=async conf
             if (meta.name === 'chat') chat.push(JSON.parse(data.message));
         });
         await eventually(() => assert(peer && received.some(row => row.name === 'position')), 'Connected test player');
+        assert.deepEqual(await complete('/1'), []);
         for (const first of [true, false]) {
             id = first ? ID : SECOND; bookFirst = first;
             await open();
@@ -107,8 +115,13 @@ require(${JSON.stringify(require.resolve('axios'))}).defaults.adapter=async conf
             assert(received.some(row => row.name === 'close_window' && row.data.windowId === windowId));
             assert(sent.some(row => row.name === 'close_window' && row.data.windowId === windowId));
             assert(!received.some(row => row.name === 'custom_payload' && row.data.channel === 'MC|BOpen'), 'Reward book never opens');
-            player.write('chat', { message: choices(id)[2].clickEvent.value });
-            await eventually(() => assert(chat.some(row => extractText(row).includes('Claimed') && extractText(row).includes('Mystery Dust'))), 'Claim success');
+            assert.deepEqual((await complete('/')).filter(match => /^\/[1-3]$/.test(match)), ['/1', '/2', '/3']);
+            assert(chat.some(row => extractText(row).trimStart().startsWith('/3 ')
+                && row.extra?.some(part => part.clickEvent?.value === choices(id)[2].clickEvent.value)));
+            const beforeClaim = chat.length;
+            player.write('chat', { message: first ? '/3' : choices(id)[2].clickEvent.value });
+            await eventually(() => assert(chat.slice(beforeClaim).some(row => extractText(row).includes('Claimed') && extractText(row).includes('Mystery Dust'))), 'Claim success');
+            assert.deepEqual(await complete('/3'), []);
             await eventually(() => assert.equal(requests().filter(row => row.id === id && row.method === 'post').length, 1), 'Single claim POST');
             player.write('chat', { message: choices(id)[0].clickEvent.value });
             await delay(100);
@@ -121,8 +134,14 @@ require(${JSON.stringify(require.resolve('axios'))}).defaults.adapter=async conf
         const sharedButton = chat.flatMap(row => row.extra || []).find(part => part.text === ' [CLAIM REWARD]');
         player.write('chat', { message: sharedButton.clickEvent.value });
         await eventually(() => assert.equal(choices(SHARED).length, 3), 'Shared reward cards');
-        player.write('chat', { message: choices(SHARED)[1].clickEvent.value });
+        assert.deepEqual(await complete('/2'), ['/2']);
+        player.write('chat', { message: '/2' });
         await eventually(() => assert(chat.some(row => extractText(row).includes('for Friend.'))), 'Shared reward claim');
+        assert.equal(requests().find(row => row.id === SHARED && row.method === 'post').option, '1');
+        assert.deepEqual(await complete('/2'), []);
+        assert(!sent.some(row => row.name === 'chat' && ['/3', '/2'].includes(row.data.message)), 'Active shortcuts stay local');
+        player.write('chat', { message: '/3' });
+        await eventually(() => assert(sent.some(row => row.name === 'chat' && row.data.message === '/3')), 'Inactive shortcuts use normal command routing');
         player.write('chat', { message: '/dailyreward mode auto' });
         await eventually(() => assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'features_config.json'))).dailyReward.mode, 'auto'), 'Saved auto-pick setting');
         player.write('chat', { message: '/dailyreward off' });
@@ -137,7 +156,7 @@ require(${JSON.stringify(require.resolve('axios'))}).defaults.adapter=async conf
         assert(!requests().some(row => row.id === id && row.method === 'post'));
         assert(!sent.some(row => row.name === 'chat' && /^\/dailyreward(?:\s|$)/.test(row.data.message)), 'Fury commands never leak to Hypixel');
         assert.deepEqual(errors, []);
-        console.log('Daily reward proxy checks passed: both book/link orders, clickable cards, one POST per pick, shared links, settings, disabled passthrough and browser fallback.');
+        console.log('Daily reward proxy checks passed: both book/link orders, clickable cards, temporary shortcuts and completion, one POST per pick, shared links, settings, disabled passthrough and browser fallback.');
     } catch (error) {
         console.error({ recentChat: chat.slice(-8).map(extractText), requests: requests(), proxyOutput: child?.output });
         throw error;

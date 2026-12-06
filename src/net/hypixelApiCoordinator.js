@@ -33,7 +33,7 @@ function responseSummary(response) {
 
 function errorSummary(error) {
     const summary = { message: String(error?.message || 'Hypixel request failed.').slice(0, 512) };
-    for (const key of ['code', 'hypixelApiUnavailable', 'hypixelApiErrorType', 'hypixelApiReason', 'apiKillSwitchBlocked']) {
+    for (const key of ['code', 'hypixelApiUnavailable', 'hypixelKeyRejected', 'hypixelApiErrorType', 'hypixelApiReason', 'apiKillSwitchBlocked']) {
         const value = error?.[key];
         if (typeof value === 'boolean') summary[key] = value;
         else if (typeof value === 'string') summary[key] = value.slice(0, 256);

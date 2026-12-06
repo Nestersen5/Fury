@@ -287,7 +287,7 @@ assert.strictEqual(
     '[RED] QuasiDig2073 ✔ | FKDR 2.30'
 );
 
-// Share only the triggering stat, preferring FKDR when both thresholds match.
+// Star-only threats show lifetime FKDR alongside prestige.
 for (const [fkdrThreat, starThreat] of [[true, false], [false, true], [true, true]]) {
     for (const fancy of [false, true]) {
         const row = { name: 'StarThreat', team: 'RED', stars: 1200, fkdr: 6.7,
@@ -296,7 +296,7 @@ for (const [fkdrThreat, starThreat] of [[true, false], [false, true], [true, tru
         const line = formatLine(row, 'BEDWARS', include, fancy);
         const expected = fkdrThreat
             ? fancy ? '[RED] StarThreat ✔ | FKDR 6.70 | MFKDR: 4.20' : '[RED] StarThreat: FKDR: 6.70 MFKDR: 4.20'
-            : fancy ? '[RED] [1200✫] StarThreat ✔' : '[RED] [1200✫] StarThreat';
+            : fancy ? '[RED] [1200✫] StarThreat ✔ | FKDR 6.70' : '[RED] [1200✫] StarThreat: FKDR: 6.70';
         assert.strictEqual(line, expected, 'Use the scan reasons rather than guessing from the numeric stats');
         const { formatLineComponent } = require('../../src/overlay/shareTags');
         const { extractText, sendChat } = require('../../features/minecraft_chat');

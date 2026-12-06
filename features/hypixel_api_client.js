@@ -42,6 +42,13 @@ function normalizeHypixelRequestSettings(settings = {}) {
     };
 }
 
+function isHypixelKeyRejection(error) {
+    if (error?.hypixelKeyRejected === true) return true;
+    const { status, data } = error?.response || {};
+    return [401, 403].includes(status)
+        && /(?:invalid|expired|revoked).*key|key.*(?:invalid|expired|revoked)/i.test(data?.cause || '');
+}
+
 function createHypixelApiClient(options = {}) {
     const axios = options.axios;
     if (!axios || typeof axios.get !== 'function') {
@@ -165,6 +172,7 @@ function createHypixelApiClient(options = {}) {
         const error = new Error('The Hypixel API key is unavailable.');
         error.hypixelApiUnavailable = true;
         error.hypixelApiErrorType = entries.length ? 'hypixel_key_unavailable' : 'hypixel_key_failed';
+        if (entries.length && hypixelApiKeyState(entries[0]).keyRejected) error.hypixelKeyRejected = true;
         error.hypixelApiReason = entries.length
             ? hypixelApiKeyReason(entries[0])
             : 'No Hypixel API key is configured.';
@@ -186,8 +194,8 @@ function createHypixelApiClient(options = {}) {
             : fallback;
     }
 
-    function noteHypixelApiKeySuccess(entry) {
-        const state = hypixelApiKeyState(entry);
+    function noteHypixelApiKeySuccess(state) {
+        state.keyRejected = false;
         state.lastSuccessAt = Date.now();
         state.lastFailure = '';
         state.requests += 1;
@@ -210,8 +218,8 @@ function createHypixelApiClient(options = {}) {
         return /cloudflare|error code: 1015|attention required|just a moment|been blocked|<!doctype html|<html/.test(text);
     }
 
-    function noteHypixelApiKeyFailure(entry, error) {
-        const state = hypixelApiKeyState(entry);
+    function noteHypixelApiKeyFailure(state, error) {
+        state.keyRejected = isHypixelKeyRejection(error);
         const status = Number(error?.response?.status || 0) || 0;
         const now = Date.now();
         state.failures += 1;
@@ -438,9 +446,9 @@ function createHypixelApiClient(options = {}) {
                     headers: { ...(axiosOptions.headers || {}), 'API-Key': entry.key }
                 });
                 if ([401, 403, 429].includes(response?.status) || response?.status >= 500) {
-                    noteHypixelApiKeyFailure(entry, { response });
+                    noteHypixelApiKeyFailure(state, { response });
                 } else {
-                    noteHypixelApiKeySuccess(entry);
+                    noteHypixelApiKeySuccess(state);
                     if (validationKey && [200, 400, 422].includes(response?.status)) {
                         state.invalidUntil = 0;
                         state.cooldownUntil = 0;
@@ -448,7 +456,7 @@ function createHypixelApiClient(options = {}) {
                 }
                 return response;
             } catch (error) {
-                noteHypixelApiKeyFailure(entry, error);
+                noteHypixelApiKeyFailure(state, error);
                 throw error;
             } finally {
                 state.active = Math.max(0, state.active - 1);
@@ -795,6 +803,7 @@ function createHypixelApiClient(options = {}) {
 }
 
 module.exports = {
+    isHypixelKeyRejection,
     normalizeHypixelRequestSettings,
     HYPIXEL_REQUEST_SETTING_LIMITS,
     HYPIXEL_API_BURST_CONCURRENCY,

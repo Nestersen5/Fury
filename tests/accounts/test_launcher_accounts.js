@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { buildAccountCatalog, createViewedAccountStore, sameAccount, sessionBelongsToAccount } = require('../../src/accounts/launcherAccounts');
+const { buildAccountCatalog, createSessionAccountReader, createViewedAccountStore, sameAccount, sessionBelongsToAccount } = require('../../src/accounts/launcherAccounts');
 const { buildLauncherSessionHistory } = require('../../src/session/launcherSessionHistory');
 const { createReminderAccountStore, createRememberedReminders } = require('../../src/reminders/rememberedAccount');
 
@@ -13,6 +13,31 @@ const { createReminderAccountStore, createRememberedReminders } = require('../..
     try {
         const alice = { uuid: 'a'.repeat(32), name: 'Alice' };
         const bob = { uuid: 'b'.repeat(32), name: 'Bob' };
+        const sessionsFile = path.join(directory, 'sessions.json');
+        const readSessionAccounts = createSessionAccountReader(sessionsFile);
+        const stored = [alice, bob, { ...alice, name: 'Alicia' }, { name: 'Legacy' }, { ...bob, name: 'Legacy' }];
+        const original = JSON.stringify({ sessions: stored });
+        fs.writeFileSync(sessionsFile, original);
+        const readCatalog = (authAccounts = [], remembered = null) =>
+            buildAccountCatalog({ sessions: readSessionAccounts(), authAccounts, remembered });
+        assert.deepStrictEqual(readCatalog(), buildAccountCatalog({ sessions: stored }));
+        readCatalog().find(account => account.uuid === alice.uuid).name = 'Mutated';
+        const freshAuth = [{ ...alice, folderExists: true, state: 'valid' }];
+        assert.deepStrictEqual(readCatalog(freshAuth, bob),
+            buildAccountCatalog({ sessions: stored, authAccounts: freshAuth, remembered: bob }));
+        const renamed = original.replace('Alicia', 'Alison');
+        assert.equal(original.length, renamed.length);
+        const replacement = path.join(directory, 'sessions-next.json');
+        fs.writeFileSync(replacement, renamed);
+        fs.renameSync(replacement, sessionsFile);
+        assert.strictEqual(readCatalog().find(account => account.uuid === alice.uuid).name, 'Alison');
+        fs.writeFileSync(sessionsFile, '{broken');
+        assert.deepStrictEqual(readCatalog(), []);
+        fs.unlinkSync(sessionsFile);
+        assert.deepStrictEqual(readCatalog(), []);
+        fs.writeFileSync(sessionsFile, JSON.stringify(stored));
+        assert.deepStrictEqual(readCatalog(), buildAccountCatalog({ sessions: stored }));
+
         const { promoteAuthCache } = require('../../src/accounts/authCache');
         const { createHash } = require('prismarine-auth/src/common/Util');
         const stage = path.join(directory, 'auth-stage'), authRoot = path.join(directory, 'auth');

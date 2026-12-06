@@ -1263,6 +1263,7 @@ for (const apiAvailable of [true, false]) test(`production Duels chat wiring cou
         Date: { now: f.now }, state: { sessionTrackingEnabled: true, apiKillSwitchEnabled: !apiAvailable },
         duelsState: { sessionId: 1, modeName: 'Classic Duel', modeDef: { id: 'classic_1v1', label: 'Classic Duel' } },
         stripAnsi: text => text, localSessionIdentity: () => ({ ownNames: ['Tester'], identityKnown: true }),
+        bedwarsTeamwipes: { active: false },
         gameActive: false, hasHypixelApiKeyConfigured: () => apiAvailable });
     vm.runInContext('let localDuelKey = null, localDuelStartedAt = 0;', context);
     for (const name of ['finishLocalDuel', 'startObservedDuel', 'observeSessionGameChat']) {

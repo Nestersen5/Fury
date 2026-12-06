@@ -64,7 +64,7 @@ async function runScenario(scenario, mode) {
     assert(last?.result && !last.result.cancelled, 'the last search must finish');
     const messages = h.messages.map(stripAnsi);
     const finalMessages = messages.slice(last.messageStart);
-    const offered = finalMessages.filter(message => /TestNick\s+\([^)]+\)\s+[?✔]/.test(message))
+    const offered = finalMessages.filter(message => !message.includes('Possible match:') && /TestNick\s+\([^)]+\)\s+[?✔]/.test(message))
         .map(message => message.match(/TestNick\s+\(([^)]+)\)/)?.[1]);
     const outcome = finalMessages.some(message => message.includes('Confirmed match:')) ? 'confirmed'
         : Object.keys(last.targets).length === 1 && last.result.candidates?.length > 3 ? 'too-many'
@@ -83,7 +83,7 @@ async function runScenario(scenario, mode) {
     if (expected.complete !== undefined) assert.equal(last.result.complete, expected.complete);
     if (expected.checks !== undefined) assert.equal(last.checked.length, expected.checks);
     if (expected.searched) assert.deepEqual(last.targets, expected.searched);
-    assert(last.checked.length <= 25, 'each search preserves the profile limit');
+    assert(last.checked.length <= (Object.keys(last.targets).length === 1 ? 5 : 25), 'each search preserves the profile limit');
     assert.equal(new Set(last.checked).size, last.checked.length, 'expansion does not re-fetch a profile');
     assert.equal(h.saved.length, mode === 'live' && outcome === 'confirmed' ? 1 : 0);
     if (mode === 'test') {
@@ -122,7 +122,7 @@ function renderExamples(reports) {
         'Run one example: `node scripts/denick_examples.js finals-two-to-three`. List IDs with `node scripts/denick_examples.js --list`.', '',
         'The commands below describe the detected inputs. Running them normally in Minecraft uses live APIs; it does not inject these fictional players. Only this offline runner supplies the listed fake API replies.', '',
         'Use `/denick test messages` in Minecraft for an offline showcase of all current stats-denick chat messages. It shows one/two/three-row possible-match groups and the confirmation/failure variants without changing entered test counts or sending requests. Search-start and too-many-single-stat messages are hidden, and match rows omit finals/beds comparisons. Backend counts and decisions remain in this report.', '',
-        'Discovery requests up to 50 candidates per stat. Verification checks up to 25 ranked profiles per search. Both stored stats in range take priority, followed by a single known stat in range, then older/outside-range totals and unknown counts. Closer known differences rank first within each group; ties preserve discovery order. A player outside the first 25 can still be missed. Names-only fixtures retain their supplied order because stored counts are unknown.', '',
+        'Discovery requests up to 50 candidates per stat. Verification checks up to five ranked profiles for one stat and 25 for both. Both stored stats in range take priority, followed by a single known stat in range, then older or out-of-range totals and unknown counts. Closer known differences rank first within each group. Within the combined shortlist, names in both lists are checked first. A verified candidate may appear as a possible match while checks continue.', '',
         'Rules: start at 100 below; widen to 200 below only with zero, one or two primary matches. Three primary matches prevent widening. Four or more matches in the chosen range suppress single-stat suggestions. Finals allow at most four above; beds allow none above. With both stats, the absolute beds gap must also be at most the absolute finals gap multiplied by 1.25 (25% extra). Both stats use 100 below without widening, and confirmation requires exactly one verified match from a successfully finished lookup. Full provider lists and the profile cap do not mark a successful search incomplete.', '',
         'Live mode feeds server-shaped messages through the real chat parser; test mode executes `/denick test`. Their final chat messages are checked for equality. Simulated time advances instantly. Candidate counts describe checked profiles, so a provider/profile limit can still hide players. Detected counts are 1,000 for each entered stat unless an input block says otherwise. Fixtures set both stats to the same value unless a table below says otherwise.', '',
         `Verified ${reports.length} scenarios in ${reports.reduce((sum, report) => sum + report.results.length, 0)} live/test runs. External requests: **0**.`, ''];

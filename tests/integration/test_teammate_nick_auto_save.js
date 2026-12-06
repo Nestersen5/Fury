@@ -18,7 +18,7 @@ const root = path.resolve(__dirname, '../..');
     fs.writeFileSync(path.join(directory, 'features_config.json'), JSON.stringify({
         autoSkinDenickEnabled: false, autoStatsDenickEnabled: false, pregameChatStatsEnabled: false,
         sessionTrackingEnabled: false, autoScanOnGameStart: false, tabStatsEnabled: true,
-        nametagOverlayEnabled: false, denickPartyBroadcastEnabled: false
+        nametagOverlayEnabled: false, denickRealIgnNametags: true, denickPartyBroadcastEnabled: false
     }));
     fs.writeFileSync(path.join(directory, 'denicked.json'), JSON.stringify([
         { realIGN: 'ModernLegendsLP', nicks: ['GoldenJimmy'], methods: ['manual'],
@@ -60,6 +60,8 @@ axios.post=async()=>{throw Error('External POST blocked in teammate nick fixture
         'online-mode': false, version: '1.8.9', keepAlive: false });
     let peer, player, child, positioned = false;
     const messages = [], tabs = [], errors = [];
+    const teams = new Map(), healthScores = new Map(), bodyPackets = [];
+    let profileName, bodyName;
     upstream.on('login', connection => {
         peer = connection;
         connection.on('error', error => errors.push(error.message));
@@ -78,10 +80,37 @@ axios.post=async()=>{throw Error('External POST blocked in teammate nick fixture
         player.on('position', () => { positioned = true; });
         player.on('chat', data => messages.push(JSON.parse(data.message)));
         player.on('player_info', packet => {
-            if (packet.action !== 'update_display_name' && packet.action !== 3) return;
-            for (const entry of packet.data) if ((entry.uuid || entry.UUID).replace(/-/g, '') === nickUuid && entry.displayName) {
-                tabs.push(extractText(JSON.parse(entry.displayName)));
+            for (const entry of packet.data) {
+                if ((entry.uuid || entry.UUID).replace(/-/g, '') !== nickUuid) continue;
+                if (packet.action === 'add_player' || packet.action === 0) profileName = entry.name;
+                if ((packet.action === 'update_display_name' || packet.action === 3) && entry.displayName) {
+                    tabs.push(extractText(JSON.parse(entry.displayName)));
+                }
             }
+        });
+        // Minecraft 1.8 binds the profile name at spawn and uses it to look up
+        // both the visible entity's scoreboard team and its below-name score.
+        player.on('named_entity_spawn', packet => {
+            if (packet.entityId !== 7) return;
+            bodyName = profileName;
+            bodyPackets.push('spawn');
+        });
+        player.on('entity_destroy', packet => {
+            if (packet.entityIds.includes(7)) bodyPackets.push('destroy');
+        });
+        player.on('scoreboard_team', packet => {
+            for (const name of packet.players || []) {
+                if (packet.mode === 0 || packet.mode === 3) teams.set(name, packet.team);
+                if (packet.mode === 4 && teams.get(name) === packet.team) teams.delete(name);
+            }
+            if (packet.mode === 1) {
+                for (const [name, team] of teams) if (team === packet.team) teams.delete(name);
+            }
+        });
+        player.on('scoreboard_score', packet => {
+            if (packet.scoreName !== 'health') return;
+            if (packet.action === 1) healthScores.delete(packet.itemName);
+            else healthScores.set(packet.itemName, packet.value);
         });
         await eventually(() => assert(positioned), 'Connecting player');
         chat('Party Members (4)');
@@ -98,6 +127,19 @@ axios.post=async()=>{throw Error('External POST blocked in teammate nick fixture
         peer.write('scoreboard_display_objective', { position: 1, name: 'bedwars' });
         peer.write('scoreboard_score', { itemName: 'Diamond II in 5:40', action: 0, scoreName: 'bedwars', value: 5 });
         chat('Protect your bed and destroy the enemy beds.');
+        peer.write('scoreboard_objective', { name: 'health', action: 0, displayText: 'HP', type: 'integer' });
+        peer.write('scoreboard_display_objective', { position: 2, name: 'health' });
+        const setHealth = value => peer.write('scoreboard_score', { itemName: 'RealEye', action: 0, scoreName: 'health', value });
+        const spawn = () => peer.write('named_entity_spawn', {
+            entityId: 7, playerUUID: nickUuid, x: 96, y: 2560, z: 32, yaw: 64, pitch: 24, currentItem: 0, metadata: []
+        });
+        setHealth(20);
+        spawn();
+        await eventually(() => {
+            assert.equal(bodyName, 'RealEye');
+            assert.equal(teams.get(bodyName), 'Yellow1');
+            assert.equal(healthScores.get(bodyName), 20);
+        }, 'Nicked teammate spawning with team color and health');
         const savedHistory = () => JSON.parse(fs.readFileSync(path.join(directory, 'denicked.json')));
         await eventually(() => {
             assertRunning(child);
@@ -106,15 +148,71 @@ axios.post=async()=>{throw Error('External POST blocked in teammate nick fixture
         }, 'Automatically saving the one unknown nick in a four-player party', 12000);
         assert(tabs.some(text => text.includes('[NICK]')), 'The colliding account must be detected before saving');
         assert.equal(messages.filter(message => extractText(message).includes('Saved RealEye')).length, 1);
+        await eventually(() => assert.equal(profileName, 'FacebookMessages'), 'Updating the teammate’s profile at auto-save');
+        assert.equal(teams.get(bodyName), 'Yellow1', 'The visible nick keeps its team until respawn');
+        assert.equal(healthScores.get(bodyName), 20, 'The visible nick keeps its health until respawn');
+        setHealth(13);
+        await eventually(() => {
+            assert.equal(healthScores.get(profileName), 13);
+            assert.equal(healthScores.get(bodyName), 13);
+        }, 'Updating the visible teammate’s health after auto-save');
+        assert.deepEqual(bodyPackets, ['spawn'], 'Auto-save does not rebuild a moving character');
+        peer.write('entity_destroy', { entityIds: [7] });
+        spawn();
+        await eventually(() => {
+            assert.deepEqual(bodyPackets, ['spawn', 'destroy', 'spawn']);
+            assert.equal(bodyName, 'FacebookMessages');
+            assert.equal(teams.get(bodyName), 'Yellow1');
+            assert.equal(healthScores.get(bodyName), 13);
+            assert.equal(teams.has('RealEye'), false);
+            assert.equal(healthScores.has('RealEye'), false);
+        }, 'The natural spawn shows the real name with team color and health');
         const notice = messages.find(message => extractText(message).includes('Saved RealEye'));
         const undo = notice.extra.find(part => part.clickEvent?.value.includes('party undo')).clickEvent.value;
         player.write('chat', { message: undo });
         await eventually(() => {
             assert(!savedHistory().some(entry => entry.realIGN === 'FacebookMessages' && entry.nicks.includes('RealEye')));
+            assert.equal(profileName, 'RealEye');
         }, 'Undoing the inferred match');
+        assert.equal(bodyName, 'FacebookMessages');
+        assert.equal(teams.get(bodyName), 'Yellow1');
+        assert.equal(healthScores.get(bodyName), 13);
+        setHealth(8);
+        await eventually(() => {
+            assert.equal(healthScores.get(profileName), 8);
+            assert.equal(healthScores.get(bodyName), 8);
+        }, 'Updating health after Undo while the character is still visible');
+        peer.write('entity_destroy', { entityIds: [7] });
+        spawn();
+        await eventually(() => {
+            assert.deepEqual(bodyPackets, ['spawn', 'destroy', 'spawn', 'destroy', 'spawn']);
+            assert.equal(bodyName, 'RealEye');
+            assert.equal(teams.get(bodyName), 'Yellow1');
+            assert.equal(healthScores.get(bodyName), 8);
+            assert.equal(teams.has('FacebookMessages'), false);
+            assert.equal(healthScores.has('FacebookMessages'), false);
+        }, 'The natural spawn after Undo restores the nick and clears the old entries');
         assert(savedHistory().some(entry => entry.realIGN === 'ModernLegendsLP' && entry.nicks.includes('GoldenJimmy')));
+        player.write('chat', { message: '/denick add SpareNick ModernLegendsLP' });
+        player.write('chat', { message: '/denick remove goldenjimmy' });
+        await eventually(() => {
+            assert.deepEqual(savedHistory().find(entry => entry.realIGN === 'ModernLegendsLP').nicks, ['SpareNick']);
+            assert(messages.some(message => extractText(message).includes('Removed 1 saved match.')));
+        }, 'Removing only the named nickname from saved history');
+        player.write('chat', { message: '/denick add ThirdNick ModernLegendsLP' });
+        player.write('chat', { message: '/denick remove MODERNLEGENDSLP' });
+        await eventually(() => {
+            assert(!savedHistory().some(entry => entry.realIGN === 'ModernLegendsLP'));
+            assert(messages.some(message => extractText(message).includes('Removed 2 saved matches.')));
+        }, 'Removing all nicknames for a real IGN');
+        player.write('chat', { message: '/denick remove' });
+        player.write('chat', { message: '/denick remove MissingNick' });
+        await eventually(() => {
+            assert(messages.some(message => extractText(message).includes('Usage: /denick remove')));
+            assert(messages.some(message => extractText(message).includes('No saved matches found')));
+        }, 'Showing usage and missing-match feedback');
         assert.deepEqual(errors, []);
-        console.log('Production proxy: four-player party, colliding nickname, automatic save, single notice and Undo passed.');
+        console.log('Production proxy: teammate auto-save and Undo, team color, health and natural respawns passed.');
     } catch (error) {
         console.error({ messages: messages.map(extractText).slice(-15), tabs, output: child?.output });
         throw error;

@@ -434,7 +434,7 @@
         document.documentElement.dataset.density = 'comfortable';
         applySidebar(localStorage.getItem(SIDEBAR_STORAGE_KEY) || document.documentElement.dataset.sidebar || 'expanded', false);
         const storedMotion = localStorage.getItem(MOTION_STORAGE_KEY);
-        applyMotion(storedMotion ? storedMotion === 'reduced' : true, false);
+        applyMotion(storedMotion === 'reduced', false);
         initializeNotificationCenter();
 
         ['theme-select', 'settings-theme-select'].forEach((id) => {

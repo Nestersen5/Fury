@@ -277,39 +277,43 @@ function makeRenamer({ enabled = true, map = { nickyboi: 'RealDude' }, resolve =
         resolveRealName: nick => String(nick).toLowerCase() === 'nickyboi' ? 'RealDude' : null,
         logger: { error: () => {} }
     });
+    const { extractText } = require('../../features/minecraft_chat');
     const packet = {
         message: JSON.stringify({
-            text: 'NickyBoi: ',
+            text: 'NickyBoi',
             clickEvent: { action: 'suggest_command', value: '/msg NickyBoi ' },
-            extra: [
-                { text: 'NickyBoi joined.' },
-                { translate: 'chat.type.text', with: ['NickyBoi', { text: 'Hello NickyBoi' }] },
-                { text: 'NickyBoi2 stays unchanged' }
-            ]
+            extra: [{ text: ' was killed by NickyBoi2. FINAL KILL!' }]
         }),
         position: 0
     };
     const out = renamer.rewriteChatPacket(packet);
     const message = JSON.parse(out.message);
-
     assert.notStrictEqual(out, packet, 'a changed chat packet is copied for the client');
-    assert.strictEqual(message.text, 'RealDude: ');
-    assert.strictEqual(message.extra[0].text, 'RealDude joined.');
-    assert.strictEqual(message.extra[1].with[0], 'RealDude', 'translation arguments are visible chat text');
-    assert.strictEqual(message.extra[1].with[1].text, 'Hello RealDude');
-    assert.strictEqual(message.extra[2].text, 'NickyBoi2 stays unchanged', 'only whole player-name tokens are replaced');
+    assert.strictEqual(extractText(message), 'RealDude was killed by NickyBoi2. FINAL KILL!');
     assert.strictEqual(message.clickEvent.value, '/msg NickyBoi ', 'chat interaction metadata remains untouched');
-    assert.strictEqual(JSON.parse(packet.message).text, 'NickyBoi: ', 'internal chat processing keeps the original server message');
+    assert.strictEqual(JSON.parse(packet.message).text, 'NickyBoi', 'internal chat processing keeps the original server message');
 
-    for (const announcement of [
-        { text: 'Party > [MVP++] Sender: [Denick] RealDude is nicked as NickyBoi | 825★ FKDR 7.43 WLR 1.90 WS 0' },
-        { text: '§9Party > ', extra: [{ text: '[MVP++] Sender: ' }, { text: '[Denick] RealDude is nicked as ' }, { text: 'NickyBoi' }, { text: ' | 825★ FKDR 7.43 WLR 1.90 WS 0' }] }
+    for (const chat of [
+        { text: 'Sender: Hello NickyBoi' },
+        { text: '[MVP++] SelfPlayer: [VIP] NickyBoi: FINAL KILL!' },
+        { text: 'Party > Sender: Hello NickyBoi' },
+        { text: 'Guild > Sender [TAG]: Hello NickyBoi' },
+        { text: 'From Sender: Hello NickyBoi' },
+        { text: '[SHOUT] [123\u272b] [RED] Sender: Hello NickyBoi' },
+        { text: 'Party > Sender: [Denick] RealDude is nicked as NickyBoi' },
+        { text: 'Party > [MVP++] Sender: [Denick] RealDude is nicked as NickyBoi | 825\u2605 FKDR 7.43 WLR 1.90 WS 0' },
+        { text: '\u00a79Party > ', extra: [
+            { text: '[MVP++] SelfPlayer: ' }, { text: '[Denick] RealDude is nicked as ' },
+            { text: 'Nicky' }, { text: 'Boi | 825\u2605 FKDR 7.43 WLR 1.90 WS 0 | Cheater (Scaffold)' }
+        ] }
     ]) {
-        const broadcast = { message: JSON.stringify(announcement), position: 0 };
-        assert.strictEqual(renamer.rewriteChatPacket(broadcast), broadcast, 'automatic denick party broadcasts preserve the original nickname');
+        const incoming = { message: JSON.stringify(chat), position: 0 };
+        assert.strictEqual(renamer.rewriteChatPacket(incoming), incoming, extractText(chat));
     }
-    const ordinaryParty = { message: JSON.stringify({ text: 'Party > Sender: Hello NickyBoi' }) };
-    assert.strictEqual(JSON.parse(renamer.rewriteChatPacket(ordinaryParty).message).text, 'Party > Sender: Hello RealDude', 'ordinary party chat still replaces nicknames');
+
+    assert.strictEqual(extractText(JSON.parse(renamer.rewriteChatPacket({
+        message: JSON.stringify({ text: 'BED DESTRUCTION > Blue Bed was destroyed by NickyBoi!' })
+    }).message)), 'BED DESTRUCTION > Blue Bed was destroyed by RealDude!');
 
     chatEnabled = false;
     assert.strictEqual(renamer.rewriteClientbound('chat', packet), packet, 'the chat setting controls the rewrite independently');
@@ -340,7 +344,7 @@ function makeRenamer({ enabled = true, map = { nickyboi: 'RealDude' }, resolve =
     for (const input of cases) {
         const packet = { message: JSON.stringify(input), position: 0 };
         const output = JSON.parse(renamer.rewriteChatPacket(packet).message);
-        assert.strictEqual(extractText(output), 'Party > [MVP++] Nestersen: hello Nestersen');
+        assert.strictEqual(extractText(output), 'Party > [MVP++] Nestersen: hello FunnyKid');
         const runs = [];
         function collect(node) {
             if (Array.isArray(node)) return node.forEach(collect);
@@ -352,7 +356,7 @@ function makeRenamer({ enabled = true, map = { nickyboi: 'RealDude' }, resolve =
         assert.strictEqual(packet.message, JSON.stringify(input), 'server packet is untouched');
         if (input.extra) {
             assert(runs.some(run => run.clickEvent?.value === '/msg FunnyKid ' && run.hoverEvent?.value === 'FunnyKid'), 'original server interaction targets survive');
-            assert(runs.some(run => run.text === ': hello Nestersen' && run.color === 'white'), 'message body retains its color');
+            assert(runs.some(run => run.text === ': hello FunnyKid' && run.color === 'white'), 'message body retains its color');
         }
         enabled = false;
         assert.strictEqual(renamer.rewriteChatPacket(packet), packet);
@@ -361,12 +365,12 @@ function makeRenamer({ enabled = true, map = { nickyboi: 'RealDude' }, resolve =
     const mentions = { message: JSON.stringify({ text: 'FunnyKid and FunnyKid2 joined' }) };
     assert.strictEqual(extractText(JSON.parse(renamer.rewriteChatPacket(mentions).message)), 'Nestersen and FunnyKid2 joined');
     const repeated = { message: JSON.stringify({ text: '[VIP+] FunnyKid: hi [MVP+] FunnyKid: bye' }) };
-    assert.strictEqual(extractText(JSON.parse(renamer.rewriteChatPacket(repeated).message)), '[MVP++] Nestersen: hi [MVP++] Nestersen: bye');
+    assert.strictEqual(extractText(JSON.parse(renamer.rewriteChatPacket(repeated).message)), '[MVP++] Nestersen: hi [MVP+] FunnyKid: bye');
     const unranked = createDenickDisplayNames({
         isChatReplacementEnabled: () => true,
         resolveChatRankedName: name => name === 'FunnyKid' ? '\u00a77Nestersen' : null
     });
-    assert.strictEqual(extractText(JSON.parse(unranked.rewriteChatPacket(repeated).message)), 'Nestersen: hi Nestersen: bye', 'a real default rank removes the fake badge');
+    assert.strictEqual(extractText(JSON.parse(unranked.rewriteChatPacket(repeated).message)), 'Nestersen: hi [MVP+] FunnyKid: bye', 'a real default rank removes the fake badge');
     for (const grey of [
         { text: '§7FunnyKid§7: hello there' },
         { text: '', extra: [{ text: 'FunnyKid', color: 'gray' }, { text: ': hello there', color: 'gray' }] },
@@ -389,12 +393,12 @@ function makeRenamer({ enabled = true, map = { nickyboi: 'RealDude' }, resolve =
         assert(greyRuns.filter(run => /hello/.test(run.text)).every(run => run.color === 'gray'), 'an unranked real name keeps the grey body');
     }
     const translated = { message: JSON.stringify({ translate: 'chat.type.text', with: [
-        { text: '[VIP+] FunnyKid' }, { text: 'hello' }
+        { text: '[VIP+] FunnyKid' }, { text: '[VIP+] FunnyKid: hello FunnyKid' }
     ] }) };
     const result = JSON.parse(renamer.rewriteChatPacket(translated).message);
     assert.strictEqual(result.translate, 'chat.type.text');
     assert.strictEqual(extractText(result.with[0]), '[MVP++] Nestersen');
-    assert.strictEqual(extractText(result.with[1]), 'hello');
+    assert.strictEqual(extractText(result.with[1]), '[VIP+] FunnyKid: hello FunnyKid');
 }
 
 {

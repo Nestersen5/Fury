@@ -80,16 +80,17 @@ require(${JSON.stringify(path.join(REPOSITORY_ROOT, 'src/accounts/connectionAuth
         await command('/help overlay 2', '/tabstats', true);
         await command('/help stats 2', '/reminder', true);
         for (const input of ['/denick', '/denick help']) {
-            const output = await command(input, 'Ghosts bed effect + matching final kills.', true);
+            const output = await command(input, 'Preview AutoDenick messages without API requests.', true);
             const guide = output.join('\n');
             for (const text of ['Denick usage', 'Stats', 'Cosmetics',
                 '/denick finals <number> beds <number>', '/denick beddestroy ghosts',
-                'Name: cosmetic, not IGN', 'Combined example']) {
+                'Name: cosmetic, not IGN', 'Combined example', 'Ghosts bed effect + matching final kills.',
+                'Saved matches', '/denick remove <nick|realIGN>']) {
                 assert(guide.includes(text), `${input} should explain ${text}`);
             }
             const testHelp = output.findIndex(message => message.includes('Test AutoDenick'));
-            assert(testHelp >= 0 && testHelp <= 8, 'The main Denick usage must stay compact before the test commands');
-            assert(output.length <= 12, 'Denick usage including the test commands must stay bounded');
+            assert(testHelp >= 0 && testHelp <= 10, 'The main Denick usage must stay compact before the test commands');
+            assert(output.length <= 14, 'Denick usage including the test commands must stay bounded');
             assert(!guide.includes('"clickEvent"'), 'Denick help stays read-only');
         }
         await command('/denick status', 'Denick status.', true);

@@ -10,6 +10,7 @@
 // directly except the shared `state` (for scanMode) passed in.
 
 const { getDuelsRatioColor, getWinrateColor, getDuelsWinstreakColor } = require('../stats/colors.js');
+const { isAuroraProfileMissing } = require('../stats/lookupStatus.js');
 
 function createDuelsScanRunner(deps) {
     const {
@@ -73,10 +74,11 @@ function createDuelsScanRunner(deps) {
         ));
         if (!stillActive()) return false;
 
-        const results = lookups.map((res, idx) => ({ name: names[idx], res }));
+        const results = lookups.map((res, idx) => ({ name: names[idx], res }))
+            .filter(({ res }) => !isAuroraProfileMissing(res.value?.data));
 
         // Blank spacer where a section header would otherwise go.
-        sendChat(client, '§r ');
+        if (results.length) sendChat(client, '§r ');
 
         let printed = 0;
         for (const { name, res } of results) {
@@ -106,6 +108,14 @@ function createDuelsScanRunner(deps) {
             if (tags && tags.length) header.extra.push(...tags);
             sendChat(client, header);
 
+            if (data.statsProvider === 'aurora') {
+                const overall = collectDuelsStats(duels, modeDef);
+                const ratio = (value, a, b) => [duels[a], duels[b]].every(Number.isFinite) ? value.toFixed(2) : '—';
+                const count = key => Number.isFinite(duels[key]) ? formatInt(duels[key]) : '—';
+                sendChat(client, `   §fOverall §8| §7WLR §f${ratio(overall.wlr, 'wins', 'losses')} §8· §7KDR §f${ratio(overall.kdr, 'kills', 'deaths')} §8· §7W §a${count('wins')} §8· §7WS §e${count('current_winstreak')}`);
+                printed += 1;
+                continue;
+            }
             const modeStats = collectDuelsStats(duels, modeDef);
             sendChat(client, statLine(modeDef.label, '§f', modeStats));
 
@@ -116,7 +126,7 @@ function createDuelsScanRunner(deps) {
             printed += 1;
         }
 
-        sendChat(client, '§r ');
+        if (results.length) sendChat(client, '§r ');
         setLastScanSummary?.({ at: new Date().toISOString(), candidates: names.length, results: printed, mode: state.scanMode, message: 'Duels scan completed', gameMode: 'DUELS' });
         return true;
     }

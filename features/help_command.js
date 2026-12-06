@@ -87,6 +87,13 @@ const HELP_SECTIONS = [
                 variations: ['/info <player>']
             },
             {
+                label: '/history',
+                aliases: ['/name', '/nh'],
+                command: '/history ',
+                description: 'Look up your Minecraft usernames or another player?s.',
+                variations: ['/history [player]', '/name [player]', '/nh [player]']
+            },
+            {
                 label: '/ping',
                 command: '/ping ',
                 description: 'Detailed Aurora ping history.',
@@ -173,7 +180,8 @@ const HELP_SECTIONS = [
                     '/share monthly on',
                     '/share monthly off',
                     '/share summary on',
-                    '/share summary off'
+                    '/share summary off',
+                    '/share summary auto'
                 ]
             },
             {
@@ -252,7 +260,7 @@ const HELP_SECTIONS = [
                 label: '/denick',
                 command: '/denick ',
                 description: 'Manual, automatic party, stat, and exact-match denick lookup. Party choices appear after a BedWars game starts.',
-                variations: ['/denick self', '/denick party', '/denick party test', '/denick party confirm', '/denick party choose <#>', '/denick add <nick> <realIGN>', '/denick notice on|off', '/denick finals <#> beds <#>', '/denick test finals <#> beds <#>', '/denick test messages', '/denick test clear', '/denick test reset', '/denick finalkill <name> beddestroy <name>'],
+                variations: ['/denick self', '/denick party', '/denick party test', '/denick party confirm', '/denick party choose <#>', '/denick add <nick> <realIGN>', '/denick remove <nick|realIGN>', '/denick notice on|off', '/denick finals <#> beds <#>', '/denick test finals <#> beds <#>', '/denick test messages', '/denick test clear', '/denick test reset', '/denick finalkill <name> beddestroy <name>'],
                 startup: 'Nick mappings and party denick'
             },
             {

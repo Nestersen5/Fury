@@ -92,6 +92,7 @@ const {
     formatNametagTagValue,
     stripNametagIconGlyphs,
     formatNametagNick,
+    FRESH_ACCOUNT_MARKER,
     assignNametagTeamNames,
     composeBedwarsNametagPrefix
 } = require('./src/overlay/nametags.js');
@@ -156,7 +157,7 @@ const { createConfigLoader } = require('./src/bootstrap/config.js');
 const { createOwnIdentityTracker } = require('./src/net/session/ownIdentity.js');
 const { createProxyStatus } = require('./src/net/proxyStatus.js');
 const { createPartyTracker, isWithinReconnectGrace } = require('./src/net/session/partyTracking.js');
-const { createPartyArrivalCheck } = require('./src/party/arrivalCheck.js');
+const { createPartyArrivalCheck, PARTY_SPLIT_WARNING_INTERVAL_MS } = require('./src/party/arrivalCheck.js');
 const { createPartyCoordination } = require('./src/party/coordinationClient.js');
 const { networkKey: partyCoordinationNetworkKey } = require('./src/party/coordinationProtocol.js');
 const { createQueueTimeTracker } = require('./src/session/queueTime.js');
@@ -178,6 +179,11 @@ const {
 const { DEFAULT_COMMAND_GAP_MS, createHypixelCommandQueue } = require('./src/net/hypixelCommandQueue.js');
 const { state } = require('./src/state/runtimeState.js');
 const { installApiKillSwitch } = require('./src/net/apiKillSwitch.js');
+const { createProviderRequestUsage, installProviderRequestUsage } = require('./src/net/providerRequestUsage');
+const { createProviderUsageCsv } = require('./src/storage/providerUsageCsv');
+const appendProviderUsage = createProviderUsageCsv(dataPath('launcher_data', 'api-request-usage.csv'));
+const LOCAL_COSMETIC_SEARCH_URL = require('./src/net/cosmeticSearchAddress').localCosmeticSearchUrl();
+installProviderRequestUsage(axios, () => activeUser?.providerRequestUsage, new URL(LOCAL_COSMETIC_SEARCH_URL).origin);
 installApiKillSwitch(axios, () => state.apiKillSwitchEnabled);
 const { createStatsCollector } = require('./src/stats/collect.js');
 const {
@@ -193,10 +199,17 @@ const {
     formatSkyWarsLevel
 } = require('./src/stats/format.js');
 const { buildNickedBedwarsTabColumns, resolveTabPing } = require('./src/stats/tabStats.js');
+const { isFreshBedwarsAccount } = require('./src/stats/freshBedwarsAccount.js');
+const { createBedwarsTeamwipeTracker } = require('./src/overlay/bedwarsTeamwipes.js');
+const {
+    createFirstRushStore, mapKey: firstRushMapKey, parseRoute: parseFirstRushRoute,
+    targetTeam: firstRushTargetTeam, bedwarsFkdr, strongestTeam: strongestFirstRushTeam, FIRST_RUSH_MARKER
+} = require('./src/overlay/bedwarsFirstRush.js');
 const { getBedwarsScanStats, formatDenickAnnouncement, formatAutoDenickMatch, formatAutoDenickPossibleMatches, formatAutoDenickNotice } = require('./src/stats/scanLine.js');
 const { isLikelyBot } = require('./src/denick/botNames.js');
-const { isTransientPlayerLookupFailure, isConfirmedPlayerLookupFailure } = require('./src/stats/lookupStatus.js');
+const { isTransientPlayerLookupFailure, isConfirmedPlayerLookupFailure, isAuroraProfileMissing } = require('./src/stats/lookupStatus.js');
 const {
+    getDuelsRatioColor,
     getFkdrColor,
     getWlrColor,
     getKdrColor,
@@ -247,11 +260,12 @@ const {
     SESSION_RECAP_STYLES,
     normalizeGoal
 } = require('./src/session/settings.js');
-const { createLauncherSessionHistoryCache } = require('./src/session/launcherSessionHistory.js');
 const { normalizeGameEvent, parseGameEvents, parseResultBanner, eventSignature, resolveSessionGameVariant } = require('./src/session/gameEvents.js');
 const { isOwnTeamElimination, inferGameResult } = require('./src/session/gameResult.js');
 const { createStatsLookup } = require('./src/stats/lookup.js');
 const { createStatsFetch } = require('./src/stats/fetch.js');
+const { fetchAuroraBedwarsSession } = require('./src/stats/auroraSession');
+const { createKhadowBedwarsLookup } = require('./src/stats/khadow');
 const { getCachedPlayerProfile, getCachedAccountUuid } = require('./src/stats/profileCache.js');
 const {
     createStatsSources,
@@ -308,6 +322,7 @@ const jsonWriter = createJsonWriter({
     logger: console
 });
 const { writeJsonOffThread, ensureJsonWriterWorker } = jsonWriter;
+const firstRushMaps = createFirstRushStore(dataPath('launcher_data', 'bedwars-first-rush.json'), writeJsonOffThread);
 const { installServiceShutdown } = require('./src/bootstrap/shutdown');
 const { createWorkDrain, ownListener, createUpstreamOwner } = require('./src/bootstrap/shutdownResources');
 const connectionDrains = createWorkDrain();
@@ -326,7 +341,6 @@ const MINECRAFT_CHAT_MESSAGE_MAX_LENGTH = 100;
 const AURORA_PING_CACHE_DURATION = 30 * 60 * 1000;
 const GLOBAL_PROFILE_CACHE_MAX_ENTRIES = 1000;
 const AURORA_PING_CACHE_MAX_ENTRIES = 2000;
-const LOCAL_COSMETIC_SEARCH_URL = require('./src/net/cosmeticSearchAddress').localCosmeticSearchUrl();
 const COSMETIC_SEARCH_TOKEN = process.env.COSMETIC_SEARCH_TOKEN || '';
 const localHypixelApiClient = createHypixelApiClient({
     axios,
@@ -382,13 +396,8 @@ const handleApiKeyCommand = createApiKeyCommandHandler({
     onReminderChanged: () => activeUser?.reloadHypixelKeyReminder?.(),
     getHypixelApiUsageSnapshot,
     getUrchinRateLimitSnapshot,
-    onKeyChanged: (keyField) => {
-        if (['hypixel', 'urchin', 'aurora'].includes(keyField)) {
-            globalCache.clear();
-            resetUrchinLookupState();
-            auroraPingCache.clear();
-        }
-    }
+    getProviderRequestUsage: () => activeUser?.providerRequestUsage?.snapshot(),
+    onKeyChanged: field => handleProviderKeyChanges([field])
 });
 const auroraPingCache = new BoundedTtlMap({
     ttlMs: AURORA_PING_CACHE_DURATION,
@@ -552,7 +561,9 @@ const OVERLAY_UI_ACTIVE_TTL_MS = 15000;
 let overlayUiActiveUntil = 0;
 
 function reportOverlayUiVisible(visible) {
+    const opening = visible && !isOverlayUiActive();
     overlayUiActiveUntil = visible ? Date.now() + OVERLAY_UI_ACTIVE_TTL_MS : 0;
+    if (opening) activeUser?.refreshManualStatsAfterProviderChange?.();
 }
 
 function isOverlayUiActive() {
@@ -589,10 +600,17 @@ let tabStatsBedwarsMode = 'auto';
 let bedwarsTabSettings = normalizeBedwarsTabSettings();
 let tabStatsSkywarsMode = 'auto';
 let tabStatsShowKillRatio = true;
+let tabStatsShowFirstRush = false;
+let tabStatsShowRankedFirstRush = false;
 let tabStatsShowWinRatio = true;
-let tabStatsBedwarsFields = ['name', 'stars', 'fkdr', 'wlr', 'tags'];
+let tabStatsBedwarsFields = ['stars', 'name', 'fkdr', 'tags', 'ws'];
 let tabStatsSkywarsFields = ['stars', 'name', 'wlr', 'kdr', 'tags'];
+let tabStatsDuelsFields = ['name', 'wlr', 'kdr', 'tags'];
+let nametagDuelsPrefix = 'wlr';
+let nametagDuelsSuffix = 'kdr';
+let tabStatsTagDisplayMode = 'full';
 let tabStatsLabelStyle = 'compact';
+let tabStatsLabelStyles = { BEDWARS: 'compact', SKYWARS: 'compact', DUELS: 'compact' };
 let nametagScope = 'enemies'; // legacy; migrated to the per-audience flags below
 // Per-audience nametag config. Each audience (teammates / enemy threats /
 // everyone else) can be enabled independently and shows up to two stats — one
@@ -665,6 +683,7 @@ function playerLookupKey(name) {
 const { createDenickDisplayNames } = require('./src/denick/displayNames.js');
 const { createRealSkinTextureResolver } = require('./src/denick/skinTextures.js');
 const realSkinTextureResolver = createRealSkinTextureResolver({ httpClient: axios });
+const { handleNameHistory } = require('./features/name_history');
 const { createDenickHistory } = require('./src/denick/history.js');
 const { createDenickIdentityMigration } = require('./src/denick/identityMigration.js');
 const { createDenickMigrationNotice } = require('./src/denick/migrationNotice.js');
@@ -707,11 +726,11 @@ const {
 const sessionStore = createSessionStore({
     sessionFile: SESSION_DATA_FILE,
     writeJsonOffThread,
+    writeSessionSnapshot: jsonWriter.writeSessionSnapshot,
+    projectSessionHistory: jsonWriter.projectSessionHistory,
+    readSessionBatch: jsonWriter.readSessionBatch,
     getMaxSessions: () => state.sessionRetention
 });
-// The launcher's session page polls every few seconds; rebuild its history
-// only when the store or the session settings change.
-const launcherSessionHistory = createLauncherSessionHistoryCache();
 // /clip moments, kept apart from session_data.json so they are saved the
 // moment they are made and survive games whose end is never detected.
 const clipStore = createClipStore({
@@ -772,7 +791,8 @@ const {
 const {
     createDenickCommands,
     parseStatCount,
-    denickCandidateKey
+    denickCandidateKey,
+    AUTO_DENICK_SINGLE_STAT_VERIFY_LIMIT
 } = require('./src/denick/commands.js');
 
 function logMicrosoftLoginCode(data) {
@@ -925,6 +945,28 @@ const handleScanModeCommand = createScanModeCommandHandler({
 
 if (!fs.existsSync(AUTH_PATH)) fs.mkdirSync(AUTH_PATH);
 
+let statsProvider;
+let hypixelKeyNeedsValidation = false;
+let hypixelFallbackValidation;
+
+function hasUsableHypixelStatsKey() {
+    return hasHypixelApiKeyConfigured() && !hypixelKeyNeedsValidation;
+}
+
+function refreshStatsProvider() {
+    const next = keys.aurora && !hasUsableHypixelStatsKey() ? 'aurora' : 'hypixel';
+    if (statsProvider === next) return false;
+    const initialized = Boolean(statsProvider);
+    statsProvider = next;
+    if (initialized) {
+        setStatsProvider(next);
+        state.lastScanResults = null;
+        lastScanSummary = { at: null, candidates: 0, results: 0, mode: state.scanMode, message: 'Player stats source changed' };
+        activeUser?.onHypixelKeyChanged?.({ providerChanged: true });
+    }
+    return true;
+}
+
 function loadFeatureConfig(options = {}) {
     const features = configLoader.parseFeatureConfig(options);
     configureUrchinRequests(features);
@@ -1010,6 +1052,7 @@ function loadFeatureConfig(options = {}) {
     state.shareTagsAuto = features.shareTagsAuto;
     state.shareTagsFancy = features.shareTagsFancy;
     state.shareTagsTeamSummary = features.shareTagsTeamSummary;
+    state.shareTagsAutoMethod = features.shareTagsAutoMethod;
     state.shareTagsColorLocal = features.shareTagsColorLocal;
     state.shareTagsMonthlyFkdr = features.shareTagsMonthlyFkdr;
     state.shareTagsIncludeTagged = features.shareTagsIncludeTagged;
@@ -1021,10 +1064,21 @@ function loadFeatureConfig(options = {}) {
     bedwarsTabSettings = normalizeBedwarsTabSettings(features);
     tabStatsSkywarsMode = features.tabStatsSkywarsMode || 'auto';
     tabStatsShowKillRatio = features.tabStatsShowKillRatio !== undefined ? features.tabStatsShowKillRatio : true;
+    tabStatsShowFirstRush = features.tabStatsShowFirstRush === true;
+    tabStatsShowRankedFirstRush = features.tabStatsShowRankedFirstRush === true;
     tabStatsShowWinRatio = features.tabStatsShowWinRatio !== undefined ? features.tabStatsShowWinRatio : true;
-    tabStatsBedwarsFields = Array.isArray(features.tabStatsBedwarsFields) ? features.tabStatsBedwarsFields.slice() : ['name', 'stars', 'fkdr', 'wlr', 'tags'];
+    tabStatsBedwarsFields = Array.isArray(features.tabStatsBedwarsFields) ? features.tabStatsBedwarsFields.slice() : ['stars', 'name', 'fkdr', 'tags', 'ws'];
     tabStatsSkywarsFields = Array.isArray(features.tabStatsSkywarsFields) ? features.tabStatsSkywarsFields.slice() : ['stars', 'name', 'wlr', 'kdr', 'tags'];
+    tabStatsDuelsFields = features.tabStatsDuelsFields?.slice() || ['name', 'wlr', 'kdr', 'tags'];
+    nametagDuelsPrefix = features.nametagDuelsPrefix ?? 'wlr';
+    nametagDuelsSuffix = features.nametagDuelsSuffix ?? 'kdr';
+    tabStatsTagDisplayMode = features.tabStatsTagDisplayMode;
     tabStatsLabelStyle = ['compact', 'full', 'value'].includes(features.tabStatsLabelStyle) ? features.tabStatsLabelStyle : 'compact';
+    tabStatsLabelStyles = {
+        BEDWARS: features.tabStatsBedwarsLabelStyle ?? tabStatsLabelStyle,
+        SKYWARS: features.tabStatsSkywarsLabelStyle ?? tabStatsLabelStyle,
+        DUELS: features.tabStatsDuelsLabelStyle ?? tabStatsLabelStyle
+    };
     nametagScope = features.nametagScope || 'enemies';
     nametagTeammatesEnabled = Boolean(features.nametagTeammatesEnabled);
     nametagTeammatesPrefix = normalizeNametagStat(features.nametagTeammatesPrefix, 'none');
@@ -1041,6 +1095,7 @@ function loadFeatureConfig(options = {}) {
     nametagOthersPrefixFallback = normalizeNametagStat(features.nametagOthersPrefixFallback, 'none');
     nametagOthersSuffix = normalizeNametagStat(features.nametagOthersSuffix, 'kdr');
     nametagOthersSuffixFallback = normalizeNametagStat(features.nametagOthersSuffixFallback, 'none');
+    refreshStatsProvider();
     console.log(`[FEATURES] Tab stats loaded: ${tabStatsEnabled ? 'ON' : 'OFF'}`);
 }
 
@@ -1131,6 +1186,7 @@ function currentFeatureConfigSnapshot() {
         shareTagsAuto: state.shareTagsAuto,
         shareTagsFancy: state.shareTagsFancy,
         shareTagsTeamSummary: state.shareTagsTeamSummary,
+        shareTagsAutoMethod: state.shareTagsAutoMethod,
         shareTagsColorLocal: state.shareTagsColorLocal,
         shareTagsMonthlyFkdr: state.shareTagsMonthlyFkdr,
         shareTagsIncludeTagged: state.shareTagsIncludeTagged,
@@ -1142,10 +1198,19 @@ function currentFeatureConfigSnapshot() {
         ...bedwarsTabSettings,
         tabStatsSkywarsMode,
         tabStatsShowKillRatio,
+        tabStatsShowFirstRush,
+        tabStatsShowRankedFirstRush,
         tabStatsShowWinRatio,
         tabStatsBedwarsFields,
         tabStatsSkywarsFields,
+        tabStatsDuelsFields,
+        nametagDuelsPrefix,
+        nametagDuelsSuffix,
+        tabStatsTagDisplayMode,
         tabStatsLabelStyle,
+        tabStatsBedwarsLabelStyle: tabStatsLabelStyles.BEDWARS,
+        tabStatsSkywarsLabelStyle: tabStatsLabelStyles.SKYWARS,
+        tabStatsDuelsLabelStyle: tabStatsLabelStyles.DUELS,
         nametagScope,
         nametagTeammatesEnabled,
         nametagTeammatesPrefix,
@@ -1379,8 +1444,7 @@ function getOverlayTeamInfo(info = {}, mode = 'BEDWARS') {
 }
 
 function buildOverlayPlayerRow(name, profile, options = {}) {
-    // DUELS isn't a tab-stats mode, but the duels nametag overlay builds rows
-    // in this mode to carry the current duel mode's WLR/KDR.
+    // Duels shares a row between Tab and nametags, scoped to the current variant.
     const mode = options.mode === 'DUELS'
         ? 'DUELS'
         : (isSupportedTabStatsMode(options.mode) ? options.mode : 'BEDWARS');
@@ -1410,6 +1474,7 @@ function buildOverlayPlayerRow(name, profile, options = {}) {
         networkLevel,
         guildTag: '',
         isNicked: Boolean(data.isNicked),
+        isFreshBedwarsAccount: mode === 'BEDWARS' && isFreshBedwarsAccount(data),
         lookupFailed: Boolean(data.lookupFailed),
         lookupErrorMessage: data.lookupErrorMessage || data.message || '',
         displayName: p.displayname || name,
@@ -1445,11 +1510,11 @@ function buildOverlayPlayerRow(name, profile, options = {}) {
             losses,
             kills,
             deaths,
-            assists: numberOr(sw.assists, 0),
+            assists: data.statsProvider === 'aurora' ? optionalNumber(sw.assists) : numberOr(sw.assists, 0),
             // A missing SkyWars streak is unavailable, not a real zero. Keep
             // that distinction so a configured nametag fallback can render.
             ws: optionalNumber(sw.win_streak),
-            games: numberOr(sw.games, 0)
+            games: data.statsProvider === 'aurora' ? optionalNumber(sw.games) : numberOr(sw.games, 0)
         };
         return row;
     }
@@ -1461,20 +1526,27 @@ function buildOverlayPlayerRow(name, profile, options = {}) {
         const duels = p.stats?.Duels || {};
         const duelsModeDef = options.duelsModeDef || DUELS_MODE_DEFS[0];
         const d = collectDuelsStats(duels, duelsModeDef);
+        const aurora = data.statsProvider === 'aurora';
         row.stats = {
-            wlr: d.wlr,
-            kdr: d.kdr,
-            wins: d.wins,
-            losses: d.losses,
-            kills: d.kills,
-            deaths: d.deaths,
-            ws: d.currentWs,
-            games: d.games,
+            wlr: !aurora || [duels.wins, duels.losses].every(Number.isFinite) ? d.wlr : null,
+            kdr: !aurora || [duels.kills, duels.deaths].every(Number.isFinite) ? d.kdr : null,
+            wins: aurora ? optionalNumber(duels.wins) : d.wins,
+            losses: aurora ? optionalNumber(duels.losses) : d.losses,
+            kills: aurora ? optionalNumber(duels.kills) : d.kills,
+            deaths: aurora ? optionalNumber(duels.deaths) : d.deaths,
+            ws: aurora ? optionalNumber(duels.current_winstreak) : d.currentWs,
+            games: aurora ? null : d.games,
             duelsMode: duelsModeDef.id
         };
         return row;
     }
 
+    if (data.bedwarsSummary) {
+        const { stars } = data.bedwarsSummary;
+        row.stats = Object.fromEntries(Object.entries(data.bedwarsSummary).filter(([, value]) => Number.isFinite(value)));
+        row.stats.starsLegacy = Number.isFinite(stars) ? formatBedwarsPrestige(stars) : '';
+        return row;
+    }
     const bw = p.stats?.Bedwars || {};
     const stars = numberOr(p.achievements?.bedwars_level, 0);
     const wins = numberOr(bw.wins_bedwars, 0);
@@ -1490,12 +1562,12 @@ function buildOverlayPlayerRow(name, profile, options = {}) {
         starsLegacy: formatBedwarsPrestige(stars),
         fkdr: ratioValue(finals, finalDeaths),
         wlr: ratioValue(wins, losses),
-        kdr: ratioValue(kills, deaths),
+        kdr: data.statsProvider === 'mcstats' ? null : ratioValue(kills, deaths),
         bblr: ratioValue(beds, bedsLost),
         wins,
         losses,
-        kills,
-        deaths,
+        kills: data.statsProvider === 'mcstats' ? null : kills,
+        deaths: data.statsProvider === 'mcstats' ? null : deaths,
         finals,
         finalDeaths,
         beds,
@@ -1503,7 +1575,7 @@ function buildOverlayPlayerRow(name, profile, options = {}) {
         // Hypixel omits/nulls this field when a player hides their winstreak.
         // Preserve a real `0`, but leave unavailable data null for fallback.
         ws: optionalNumber(bw.winstreak),
-        games: numberOr(bw.games_played_bedwars, 0)
+        games: data.statsProvider === 'aurora' ? optionalNumber(bw.games_played_bedwars) : numberOr(bw.games_played_bedwars, 0)
     };
     return row;
 }
@@ -1515,7 +1587,6 @@ const healthServer = createHealthServer({
     proxyStartTime,
     chatTriggerManager,
     globalCache,
-    auroraPingCache,
     getActiveUser: () => activeUser,
     getKeys: () => keys,
     getServerConfigs: () => serverConfigs,
@@ -1527,14 +1598,28 @@ const healthServer = createHealthServer({
     getGamblerGeorgeReminderStatus: () => activeUser?.getGamblerGeorgeReminderStatus
         ? activeUser.getGamblerGeorgeReminderStatus()
         : null,
-    getSessionHistory: (account = null, accountScoped = false, knownRevision = null) => {
+    getSessionHistory: async (account = null, accountScoped = false, knownRevision = null) => {
+        await sessionStore.refreshFromDisk();
+        if (proxyStopping) return null;
         sessionStore.closeExpiredSessions(state.sessionBoundaryMinutes * 60 * 1000);
-        return launcherSessionHistory.get(sessionStore, {
+        return sessionStore.getWorkerHistory({
             limit: state.sessionRetention,
-            sessionSettings: state, account, accountScoped, knownRevision
+            sessionSettings: {
+                sessionGoalWins: state.sessionGoalWins,
+                sessionGoalFinals: state.sessionGoalFinals,
+                sessionGoalGames: state.sessionGoalGames,
+                sessionGoalMinutes: state.sessionGoalMinutes,
+                sessionBedwarsFields: state.sessionBedwarsFields,
+                sessionSkywarsFields: state.sessionSkywarsFields,
+                sessionDuelsFields: state.sessionDuelsFields
+            },
+            account, accountScoped, knownRevision
         });
     },
-    removeSession: (sessionId, account) => sessionStore.removeSession(sessionId, { account }),
+    removeSession: async (sessionId, account) => {
+        await sessionStore.refreshFromDisk();
+        return proxyStopping ? null : sessionStore.removeSession(sessionId, { account });
+    },
     removeDenickMapping,
     appendDenickHistory,
     flushDenickHistory: denickHistory.flush,
@@ -1600,6 +1685,7 @@ const healthServer = createHealthServer({
         shareTagsAuto: state.shareTagsAuto,
         shareTagsFancy: state.shareTagsFancy,
         shareTagsTeamSummary: state.shareTagsTeamSummary,
+        shareTagsAutoMethod: state.shareTagsAutoMethod,
         shareTagsColorLocal: state.shareTagsColorLocal,
         shareTagsMonthlyFkdr: state.shareTagsMonthlyFkdr,
         shareTagsIncludeTagged: state.shareTagsIncludeTagged,
@@ -1611,10 +1697,19 @@ const healthServer = createHealthServer({
         ...bedwarsTabSettings,
         tabStatsSkywarsMode,
         tabStatsShowKillRatio,
+        tabStatsShowFirstRush,
+        tabStatsShowRankedFirstRush,
         tabStatsShowWinRatio,
         tabStatsBedwarsFields,
         tabStatsSkywarsFields,
+        tabStatsDuelsFields,
+        nametagDuelsPrefix,
+        nametagDuelsSuffix,
+        tabStatsTagDisplayMode,
         tabStatsLabelStyle,
+        tabStatsBedwarsLabelStyle: tabStatsLabelStyles.BEDWARS,
+        tabStatsSkywarsLabelStyle: tabStatsLabelStyles.SKYWARS,
+        tabStatsDuelsLabelStyle: tabStatsLabelStyles.DUELS,
         nametagScope,
         nametagTeammatesEnabled,
         nametagTeammatesPrefix,
@@ -1633,6 +1728,7 @@ const healthServer = createHealthServer({
         nametagOthersSuffixFallback,
     }),
     getFeatureCompareSnapshot: () => ({
+        statsProvider,
         runtimeFeatureRevision: JSON.stringify(currentFeatureConfigSnapshot()),
         runtimeScanRevision: JSON.stringify(currentScanConfigSnapshot()),
         chatPrefixAccentHex: getChatPrefixAccent()?.sourceHex || '#e5b35d',
@@ -1681,17 +1777,14 @@ const healthServer = createHealthServer({
     sendChat,
     sendActionBar,
     reloadConfig: () => {
-        loadConfig();
         loadScanConfig();
         loadFeatureConfig();
+        reloadProviderKeys();
         loadChatTriggerConfig();
-        activeUser?.reloadHypixelKeyReminder?.();
-    },
-    resetUrchinLookupState
+    }
 });
 
 const healthTimer = startProxyHealthMonitor();
-ownedListeners.push(ownListener(healthServer.start(serverSettings.healthPort)));
 
 // Launcher saves are persisted before the health notification is sent. Watch
 // those files as a second delivery path so a brief HTTP timeout can never leave
@@ -1700,32 +1793,67 @@ ownedListeners.push(ownListener(healthServer.start(serverSettings.healthPort)));
 let liveSettingsWatcher = null;
 let liveSettingsReloadTimer = null;
 
+function handleProviderKeyChanges(fields) {
+    if (!fields.length) return;
+    globalCache.clear();
+    if (fields.includes('urchin')) resetUrchinLookupState();
+    if (fields.includes('aurora')) auroraPingCache.clear();
+    const hypixelChanged = fields.includes('hypixel');
+    if (hypixelChanged) {
+        hypixelFallbackValidation?.abort();
+        hypixelKeyNeedsValidation = statsProvider === 'aurora';
+    }
+    const providerChanged = refreshStatsProvider();
+    if (hypixelChanged && !providerChanged && !hypixelKeyNeedsValidation) activeUser?.onHypixelKeyChanged?.();
+    if (hypixelChanged && hypixelKeyNeedsValidation && keys.hypixel && statsProvider === 'aurora') {
+        void validateHypixelFallbackReplacement();
+    }
+}
+
+async function validateHypixelFallbackReplacement() {
+    const controller = new AbortController();
+    hypixelFallbackValidation = controller;
+    try {
+        const response = await hypixelApiGet('https://api.hypixel.net/v2/player', {
+            apiPriority: 'background', timeout: 3500, signal: controller.signal,
+            validateStatus: () => true
+        }).catch(error => error?.response);
+        if (!controller.signal.aborted && [200, 400, 422].includes(response?.status)) {
+            hypixelKeyNeedsValidation = false;
+            refreshStatsProvider();
+        }
+    } finally {
+        if (hypixelFallbackValidation === controller) hypixelFallbackValidation = null;
+    }
+}
+
+function reloadProviderKeys() {
+    const previous = { ...keys };
+    loadConfig();
+    const changed = ['hypixel', 'urchin', 'aurora'].filter(field => previous[field] !== keys[field]);
+    handleProviderKeyChanges(changed);
+    activeUser?.reloadHypixelKeyReminder?.();
+    return changed;
+}
+
 function runtimeConfigurationRevision() {
     return JSON.stringify({
+        statsProvider,
         features: currentFeatureConfigSnapshot(),
-        scan: currentScanConfigSnapshot(),
-        keys
+        scan: currentScanConfigSnapshot()
     });
 }
 
 function reloadRuntimeConfigurationFromDisk() {
     const beforeRevision = runtimeConfigurationRevision();
-    const oldKeys = { ...keys };
-    loadConfig();
-    activeUser?.reloadHypixelKeyReminder?.();
     loadScanConfig();
     loadFeatureConfig();
+    const keyChanges = reloadProviderKeys();
     loadChatTriggerConfig();
 
-    if (['hypixel', 'urchin', 'aurora'].some(key => oldKeys[key] !== keys[key])) {
-        globalCache.clear();
-        resetUrchinLookupState();
-        auroraPingCache.clear();
-    }
-
     const changed = beforeRevision !== runtimeConfigurationRevision();
-    if (changed && typeof applyLiveFeatureSettings === 'function') applyLiveFeatureSettings();
-    return changed;
+    if ((changed || keyChanges.some(field => field !== 'hypixel')) && applyLiveFeatureSettings) applyLiveFeatureSettings();
+    return changed || keyChanges.length > 0;
 }
 
 function startLiveSettingsWatcher() {
@@ -1763,10 +1891,6 @@ function startLiveSettingsWatcher() {
 
 startLiveSettingsWatcher();
 
-serverConfigs.forEach(config => {
-    createProxyServer(config.port, config.host, config.name, config);
-});
- 
 function handleChatTriggerCommand(client, args) {
     chatTriggerManager.handleCommand(client, args, sendChat);
 }
@@ -1958,6 +2082,7 @@ function handleHotkeyDebugCommand(client, args, state) {
 }
 
 const connectionAuth = require('./src/accounts/connectionAuth');
+const { ownIpv6Loopback, configureLocalCompression } = require('./src/net/loopback');
 
 function createProxyServer(port, targetHost, serverName, options = {}) {
     const targetPort = Number(options.targetPort) || 25565;
@@ -1973,11 +2098,14 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         ...(serverFavicon ? { favicon: serverFavicon } : {}),
         beforePing: status.beforePing,
         keepAlive: false,
-        beforeLogin: applyCachedLoginProfile
+        beforeLogin: client => {
+            applyCachedLoginProfile(client);
+            configureLocalCompression(client);
+        }
     });
 
     ownedListeners.push(ownListener(proxy.socketServer));
-    ownedListeners.push(require('./src/net/loopback').ownIpv6Loopback(proxy.socketServer));
+    ownedListeners.push(ownIpv6Loopback(proxy.socketServer));
     proxy.on('login', (client) => {
         if (proxyStopping) { client.end('Fury is stopping.'); return; }
         if (!connectionAuth.hasSavedLogin(AUTH_PATH, client.username)) {
@@ -2016,7 +2144,13 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             sendHypixelCommand,
             hypixelCommandQueue
         };
-        hypixelClient.once('login',()=>{if(activeUser?.client===client)activeUser.upstreamReady=true;});
+        let providerRequestUsage;
+        hypixelClient.once('login', () => {
+            if (activeUser?.client !== client) return;
+            activeUser.upstreamReady = true;
+            providerRequestUsage = createProviderRequestUsage(Date.now, appendProviderUsage);
+            activeUser.providerRequestUsage = providerRequestUsage;
+        });
         reminderAccounts.remember(client.uuid, client.username);
         const reconnectedWithinPartyGrace = isWithinReconnectGrace(lastPartyDisconnectAt);
         resetUrchinOutageWarning();
@@ -2045,6 +2179,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         let presentAtGameStart = false;
         let scanInProgress = false;
         let scanInProgressPromise = null;
+        let scanInvalidatedByKeyInSession = null;
         let detectedNickedPlayers = new Map();
         // When each settled nick last had a real lookup run against it. A nick
         // is not re-asked on every tab refresh (see
@@ -2099,6 +2234,26 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         // they leave the tab list: the game-end roster otherwise loses anyone
         // who requeued before the game was over (usually your own teammates).
         let currentGameTeams = new Map();
+        const bedwarsTeamwipes = createBedwarsTeamwipeTracker({
+            playerTeam: name => {
+                const remembered = currentGameTeams.get(nickKey(name));
+                if (remembered) return remembered.team;
+                const key = getLobbyPlayerKey(name);
+                return gameRoster.has(key) ? resolveBedwarsTeamName(key) : null;
+            },
+            teamMembers: team => {
+                const members = [];
+                for (const entry of currentGameTeams.values()) {
+                    if (entry.team === team) members.push(entry.name);
+                }
+                if (team === resolveOwnBedwarsTeam()) {
+                    const { ownNames, identityKnown } = localSessionIdentity();
+                    if (!identityKnown || ownNames.length !== 1) return [];
+                    members.push(ownNames[0]);
+                }
+                return members;
+            }
+        });
         let activePlayerCosmetics = new Map();
         let nickCapablePlayers = new Map();
         let entityTracker = null; // initialized below once closure deps are reachable
@@ -2109,6 +2264,17 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         let bedwarsPregameSessionId = 0;
         let bedwarsPregameLobbyId = null;
         let bedwarsPregameMap = null;
+        const reconnectMapSnapshot = lastMatchSnapshot?.username === client.username
+            && lastMatchSnapshot.mode === 'BEDWARS' && lastMatchSnapshot.sessionGameMetadata?.map
+            ? {
+                serverId: lastMatchSnapshot.serverId,
+                at: lastMatchSnapshot.at,
+                map: lastMatchSnapshot.sessionGameMetadata.map
+            }
+            : null;
+        let firstRushPrompt = null;
+        let firstRushPromptId = 0;
+        let firstRushDebugEnabled = false;
         let bedwarsPregameLocalQueue = null;
         let bedwarsPregameLocalUnsupported = false;
         let pregameChatSeenPlayers = new Set();
@@ -2139,8 +2305,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         let connectionTimersCleared = false;
         let connectionPersistenceFlushed = false;
         let gameSessionId = 0;
+        let awaitingKeyRecovery = false;
         let statsLookupRetryController = new AbortController();
+        const lookupKhadowBedwars = createKhadowBedwarsLookup(axios);
         function renewStatsLookupRecovery() {
+            awaitingKeyRecovery = false;
             statsLookupRetryController.abort();
             statsLookupRetryController = new AbortController();
         }
@@ -2171,7 +2340,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             }
         });
         function controllerModeText() {
-            if (isNametagOverlayActiveDuels()) {
+            if (duelsState.active) {
                 return `DUELS${duelsState.modeDef ? ` (${duelsState.modeDef.label})` : ''}`;
             }
             return currentGamemode || 'not in game';
@@ -2191,7 +2360,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         }
 
         function renderTabStatsController() {
-            const activeHere = isTabStatsActiveInGame();
+            const activeHere = isTabStatsActiveInGame() || isTabStatsActiveDuels();
             const canClear = activeHere || tabStatsAppliedNames.size > 0;
             const panel = createFeatureStatus({
                 client, sendChat, title: 'Tab Stats', subtitle: 'PLAYER LIST',
@@ -2242,7 +2411,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 ...modeChips(tabStatsSkywarsMode, 'skywars')
             ]);
 
-            panel.section('Display columns');
+            panel.section('Bed Wars and SkyWars columns');
             panel.row([
                 panel.label('Kill ratio'),
                 ...toggleChip('FKDR/KDR', tabStatsShowKillRatio,
@@ -2255,6 +2424,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     `/tabstats col wr ${tabStatsShowWinRatio ? 'off' : 'on'}`,
                     tabStatsShowWinRatio ? 'Click to hide the win-ratio column.' : 'Click to show the win-ratio column.')
             ]);
+            panel.section('Player tags');
             panel.row([
                 panel.label('Tags'),
                 ...toggleChip('Urchin', showTagsInTabStats,
@@ -2454,9 +2624,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             ]);
             panel.section('Sharing method');
             panel.row([
-                ...panel.pick('Individual players', !settings.teamSummary, '/share summary off', 'Send a message for each included player.'),
+                ...panel.pick('Individual players', !settings.teamSummary && !settings.autoMethod, '/share summary off', 'Send a message for each included player.'),
                 chatController.text(' ', panel.colors.quiet),
-                ...panel.pick('Team summaries', settings.teamSummary, '/share summary on', 'Send one message per BedWars team when its scan finishes.')
+                ...panel.pick('Team summaries', settings.teamSummary, '/share summary on', 'Send one message per BedWars team when its scan finishes.'),
+                chatController.text(' ', panel.colors.quiet),
+                ...panel.pick('Auto', settings.autoMethod, '/share summary auto', 'Keep full player details when they fit in four messages.')
             ]);
             if (!settings.teamSummary) {
                 panel.section('Individual players');
@@ -2806,7 +2978,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             panel.toggleRow('Skin matching', autoSkinDenickEnabled, '/denick autoskin on', '/denick autoskin off',
                 'Resolve nicked players automatically by skin.');
             panel.toggleRow('Stats matching', autoStatsDenickEnabled, '/denick autostats on', '/denick autostats off',
-                'Find possible matches from finals or beds in chat, then confirm with both.');
+                'Find possible matches from finals or beds. A Hypixel key is needed to confirm matches.');
             panel.valueRow('Teammate nickname saving', 'always enabled', { color: panel.colors.active });
             panel.toggleRow('Share my nickname', shareOwnNicknameEnabled, '/denick sharenick on', '/denick sharenick off');
 
@@ -3103,8 +3275,9 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     : fields.filter(field => field !== 'tags');
                 tabStatsBedwarsFields = toggleTagField(tabStatsBedwarsFields);
                 tabStatsSkywarsFields = toggleTagField(tabStatsSkywarsFields);
+                tabStatsDuelsFields = toggleTagField(tabStatsDuelsFields);
                 saveFeatureConfig();
-                if (isTabStatsActiveInGame()) refreshTabStatsImmediately();
+                if (isTabStatsActiveInGame() || isTabStatsActiveDuels()) refreshTabStatsImmediately();
                 renderTabStatsController();
                 return true;
             }
@@ -3127,7 +3300,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 else tabStatsSkywarsMode = value;
                 saveFeatureConfig();
                 if (isTabStatsActiveInGame()) refreshTabStatsImmediately();
-                else {
+                else if (!duelsState.active) {
                     clearAllTabStatsDisplays({ restoreOriginalTeams: gameActive && currentGamemode === 'BEDWARS' });
                     refreshBedwarsGeneratorFooter();
                 }
@@ -3162,7 +3335,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             }
 
             if (subCmd === 'info') {
-                sendChat(client, '\u00a76[TabStats] \u00a77Renders compact stats in tab during active BedWars and SkyWars games.');
+                sendChat(client, '\u00a76[TabStats] \u00a77Shows stats in Tab during Bed Wars, SkyWars and Duels.');
                 renderTabStatsController();
                 return true;
             }
@@ -3643,7 +3816,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 sendChat(client, '\u00a77Join a Bed Wars pregame lobby to run the party split test.');
                 return;
             }
-            sendChat(client, '\u00a78[TEST] \u00a77Simulating two missing teammates. First alert in 1 second, then every 2.5 seconds. Stop with \u00a7f/partycheck stop\u00a77.');
+            sendChat(client, `\u00a78[TEST] \u00a77Simulating two missing teammates. First alert in 1 second, then every ${PARTY_SPLIT_WARNING_INTERVAL_MS / 1000} seconds. Stop with \u00a7f/partycheck stop\u00a77.`);
             partyArrivalPreview.enter();
             partyArrivalPreview.observeChatLine('ArrivalTester has joined (1/16)!');
         }
@@ -3867,7 +4040,14 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         ({ autoDenickStats, autoDenickResults, autoDenickNickChecks, autoSkinDenickAttempts } = denickTracker);
         const { getAutoDenickResult, shouldSuppressDenickAnnouncement, hasAnnouncedDenick, markDenickAnnounced, applyKnownDenickFromHistory, denickSuffix, getDenickAliasForRealName } = denickTracker;
 
+        function shouldDeferVisibleProfileRefresh() {
+            return gameActive || duelsState.active || inReplayViewer;
+        }
+
         function refreshVisiblePlayerEntityProfile(profile) {
+            // A new tab profile will be used when the entity spawns naturally.
+            // Rebuilding it mid-match interrupts the client's movement state.
+            if (shouldDeferVisibleProfileRefresh()) return;
             const uuid = profile?.uuid || profile?.UUID;
             if (!uuid || !entityTracker?.replayPacketsForUuid) return;
             // The 1.8 client binds a name and skin to a player entity when it
@@ -3877,6 +4057,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             entityTracker.replayPacketsForUuid(uuid).forEach((entry) => {
                 try {
                     client.write('entity_destroy', { entityIds: [entry.entityId] });
+                    denickDisplayNames.releaseEntityNames([entry.entityId]);
                     client.write('named_entity_spawn', entry.spawnPacket);
                     entry.equipmentPackets.forEach(packet => client.write('entity_equipment', packet));
                     if (entry.metadataPacket) client.write('entity_metadata', entry.metadataPacket);
@@ -3907,6 +4088,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             isEnabled: () => state.denickRealIgnNametags || friendAliasesActive('world'),
             isSkinReplacementEnabled: () => state.denickRealSkin,
             isChatReplacementEnabled: () => state.denickRealIgnChat || friendAliasesActive('chat'),
+            getDeferredEntityId: (nick, uuid) => {
+                if (!shouldDeferVisibleProfileRefresh()) return null;
+                const entity = entityTracker.getEntityByName(nick);
+                return entity && (!uuid || entity.uuid === normalizeUuid(uuid)) ? entity.entityId : null;
+            },
             resolveChatRankedName: (nick) => {
                 if (!state.denickRealIgnChat || isOwnPlayerName(nick)) return null;
                 const identity = getAutoDenickResult(nick) || findKnownDenickByNick(nick);
@@ -4012,19 +4198,22 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         let lobbyScoreboardClosed = false;
         async function loadLobbyScoreboardStats() {
             if (Date.now() - lobbyScoreboardStatsAt < LOBBY_SCOREBOARD_STATS_REUSE_MS) return;
-            if (state.apiKillSwitchEnabled || !hasHypixelApiKeyConfigured()) return;
+            const usePublicStats = statsProvider === 'aurora' && !hasUsableHypixelStatsKey();
+            if (state.apiKillSwitchEnabled || (!usePublicStats && !hasHypixelApiKeyConfigured())) return;
             const request = ++lobbyScoreboardStatsRequest;
             lobbyScoreboardStatsAt = Date.now();
             const name = client.username;
             const [profile, daily] = await Promise.all([
-                getPlayerData(name, { forceRefresh: true, preferCache: false, apiPriority: 'background' }).catch(() => null),
-                keys.urchin ? fetchUrchinSession(name, 'daily').catch(() => null) : null
+                getPlayerData(name, { requireHypixel: !usePublicStats, forceRefresh: !usePublicStats, apiPriority: 'background' }).catch(() => null),
+                !usePublicStats && keys.urchin ? fetchUrchinSession(name, 'daily').catch(() => null) : null
             ]);
             if (lobbyScoreboardClosed || request !== lobbyScoreboardStatsRequest) return;
             const own = readOwnBedwarsStats(profile?.data?.player);
+            const bw = profile?.data?.player?.stats?.Bedwars;
+            if (usePublicStats && ![bw?.final_kills_bedwars, bw?.final_deaths_bedwars].every(Number.isFinite)) return;
             if (!own) { lobbyScoreboardStatsAt = 0; return; }
             const today = readDailyBedwarsDelta(daily);
-            lobbyScoreboardStats = { ...own, dailyFinals: today?.finals ?? null, dailyDeaths: today?.deaths ?? null };
+            lobbyScoreboardStats = { ...own, cached: usePublicStats, dailyFinals: today?.finals ?? null, dailyDeaths: today?.deaths ?? null };
             lobbySidebar.refresh();
         }
         lobbySidebar = createLobbySidebar({
@@ -4207,6 +4396,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 account: client.username
             });
             cleanupDenickAliasDuplicate(realName, `denick_${source}`);
+            denickDisplayNames.displayNameFor(name);
             if (gameActive && isSupportedTabStatsMode(currentGamemode)) {
                 queueOverlayStatsUpdate(name, 0);
                 queueTabStatsUpdate(name, 0);
@@ -4244,7 +4434,9 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (profile?.error || !profile?.data?.player || profile.data.lookupFailed || profile.data.isNicked) {
                 if (announcementsEnabled) {
                     sendChat(client, compactStats
-                        ? formatAutoDenickMatch(name, { ...result, urchin: options.candidate?.urchin }, targets, { confirmed: true, unavailable: true, getInteractiveTags })
+                        ? formatAutoDenickMatch(name, {
+                            ...result, urchin: options.candidate?.urchin, killMessage: options.candidate?.killMessage
+                        }, targets, { confirmed: true, unavailable: true, getInteractiveTags })
                         : formatDenickAnnouncement(name, realName, profile?.data || {}, {
                             gameMode: announcementMode, unavailable: true, getInteractiveTags
                         }));
@@ -4264,7 +4456,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
 
             if (compactStats) {
                 sendChat(client, formatAutoDenickMatch(name, {
-                    ...result, scanStats: getBedwarsScanStats(profile.data.player), urchin: profile.data.urchin
+                    ...result, scanStats: getBedwarsScanStats(profile.data.player), urchin: profile.data.urchin,
+                    killMessage: extractActiveBedwarsCosmetics(profile.data).killmessage ?? options.candidate?.killMessage
                 }, targets, { confirmed: true, getInteractiveTags }));
             } else {
                 sendChat(client, formatDenickAnnouncement(name, realName, profile.data, {
@@ -4281,7 +4474,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         function formatDenickPartyCommand(nick, realName, data) {
             const identity = `/pc [Denick] ${realName} is nicked as ${nick}`;
             const player = data?.player;
-            if (!player || data.lookupFailed || data.isNicked) return identity;
+            if (!player || data.lookupFailed || data.isNicked || data.bedwarsSummary) return identity;
             const bedwars = player.stats?.Bedwars || {};
             const stars = numberOr(player.achievements?.bedwars_level, 0);
             const fkdr = ratioValue(bedwars.final_kills_bedwars, bedwars.final_deaths_bedwars);
@@ -4471,6 +4664,18 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const ownTeam = clientBedwarsTeamName();
             const playerTeam = resolveBedwarsTeamName(name);
             return Boolean(currentGamemode === 'BEDWARS' && ownTeam && playerTeam && playerTeam === ownTeam);
+        }
+
+        function isOpposingBedwarsPlayer(name, playerTeam) {
+            if (!playerTeam || isOwnPlayerName(name)) return false;
+            const ownTeam = clientBedwarsTeamName();
+            return Boolean(ownTeam && ownTeam !== playerTeam);
+        }
+
+        function reapplyTabStatsAfterOwnTeamChange(previousOwnTeam) {
+            if (!isTabStatsActiveInGame() || previousOwnTeam === clientBedwarsTeamName()) return false;
+            Array.from(gameRoster).slice(0, 32).forEach(reapplyCachedTabStatsForPlayer);
+            return true;
         }
 
         function isAutoDenickEligibleActor(name) {
@@ -4770,6 +4975,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const teamNote = players.some(player => player.team) ? '' : ' §8· §7no teams yet at this point of the replay';
             sendChat(client, `§6§lFury §8» §7Scanning §f${roster.size} §7players${where ? ` §8(${where})` : ''}${teamNote}`);
             replayScanInProgress = true;
+            const scanSignal = statsLookupRetryController.signal;
             const localNicks = new Map();
             try {
                 await performReplayScan(client, replayLobby, localNicks, null, {
@@ -4786,7 +4992,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     isOwnPlayer: () => false,
                     getCachedPlayerProfile: getCachedOrPendingPregameChatProfile,
                     shareStream: null,
-                    isStillActive: () => inReplayViewer
+                    isStillActive: () => inReplayViewer && !scanSignal.aborted
                 });
                 return true;
             } finally {
@@ -4829,6 +5035,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             getResumeWindowMs: () => state.sessionBoundaryMinutes * 60 * 1000,
             fetchOwnStats: async () => {
                 const profile = await getPlayerData(client.username, {
+                    requireHypixel: true,
                     forceRefresh: true,
                     preferCache: false,
                     apiPriority: 'background'
@@ -4992,7 +5199,26 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 variant:duelsState.modeDef?{id:duelsState.modeDef.id,label:duelsState.modeDef.label}:duelsState.modeName,
                 ...localSessionIdentity()});
         }
+        function parseLiveGameEvents(text, ownTeam) {
+            return parseGameEvents(text, {
+                at: Date.now(),
+                startedAt: gameStartTime,
+                ownTeam,
+                resolveTeam: resolveBedwarsTeamName,
+                resolveKillOwner: detectKillMessageOwner
+            });
+        }
+
         function observeSessionGameChat(text) {
+            let events;
+            if (bedwarsTeamwipes.active && gameActive && currentGamemode === 'BEDWARS'
+                && /\bFINAL KILL!?\s*$|^\s*TEAM ELIMINATED\s*>/i.test(text)) {
+                events = parseLiveGameEvents(text, resolveOwnBedwarsTeam());
+                for (const event of events) {
+                    const player = bedwarsTeamwipes.observe(event);
+                    if (player) reapplyCachedTabStatsForPlayer(getLobbyPlayerKey(player));
+                }
+            }
             if (gameActive && currentGamemode === 'BEDWARS' && activeSessionGameMetadata?.privateGame) return;
             if (!localDuelKey && (!gameActive || sessionGameFinalized)) {
                 sessionTracker.observeTrailingChat(text, {
@@ -5021,13 +5247,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 ...identity
             });
             activeSessionGameMetadata = { ...(activeSessionGameMetadata || {}), ...metadata };
-            parseGameEvents(text, {
-                at: Date.now(),
-                startedAt: gameStartTime,
-                ownTeam: metadata.team,
-                resolveTeam: name => resolveBedwarsTeamName(name),
-                resolveKillOwner: line => detectKillMessageOwner(line)
-            }).forEach(event => {
+            (events || parseLiveGameEvents(text, metadata.team)).forEach(event => {
                 const recorded = appendSessionGameEvent(event);
                 if (recorded && isOwnTeamElimination(recorded, currentGamemode, metadata.team)) {
                     finalizeSessionGame(true);
@@ -5691,6 +5911,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     { group: 'player cards', label: 'duels', command: '/duels ', suggest: true, doc: 'Duels overview.' },
                     { group: 'player cards', label: 'general', command: '/general ', suggest: true, doc: 'Level, rank, guild, account info.' },
                     { group: 'intel', label: 'info', command: '/info ', suggest: true, doc: 'Ping, tags, current Hypixel status.' },
+                    { group: 'intel', label: 'history', command: '/history ', suggest: true, doc: 'Minecraft username history.' },
                     { group: 'intel', label: 'ping', command: '/ping ', suggest: true, doc: 'Aurora ping history.' },
                     { group: 'intel', label: 'urchin', command: '/urchin ', suggest: true, doc: 'Urchin tag lookup.' },
                     { group: 'me', label: 'my stats', command: `/stats ${client.username}`, doc: 'Your own BedWars card.' },
@@ -5833,7 +6054,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         const REPLAY_RANK_RETRY_MS = 10 * 60000;
         const REPLAY_RANK_BATCH = 12;
         function lookupReplayTeammateRanks(names) {
-            if (state.apiKillSwitchEnabled || !hasHypixelApiKeyConfigured()) return;
+            if (state.apiKillSwitchEnabled || (statsProvider === 'hypixel' && !hasHypixelApiKeyConfigured())) return;
             const now = Date.now();
             const batch = (names || [])
                 .filter(name => isValidPlayerName(name))
@@ -5844,7 +6065,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const windowId = menuMonitor.getWindow()?.windowId;
             Promise.allSettled(batch.map(name => getPlayerData(name, { apiPriority: 'background' })))
                 .then((results) => {
-                    if (!results.some(result => result.value?.data?.player)) return;
+                    const profiles = results.map(result => result.value?.data).filter(data => data?.player?.displayname);
+                    if (!profiles.length) return;
+                    for (const data of profiles) {
+                        if (data.statsProvider) rankBook.record(data.player.displayname, rankedDisplayForPlayer(data.player));
+                    }
                     replayResults.invalidate();
                     const open = menuMonitor.getWindow();
                     if (!open || open.windowId !== windowId || !open.rawSlots) return;
@@ -7187,7 +7412,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (autoDenickNickChecks.has(key)) return;
             autoDenickNickChecks.add(key);
 
-            getPlayerDataWithNickDetection(name).then(profile => {
+            getStatsProfileForRosterPlayer(name, { lookup: { requireAurora: !hasUsableHypixelStatsKey() } }).then(profile => {
                 if (!isAutoDenickEligibleActor(name)) return;
                 const latest = autoDenickStats.get(key);
                 if (latest !== current || latest.sessionId !== gameSessionId || latest.done) return;
@@ -7300,14 +7525,15 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const tagged = { ok: true, requestStatus: 'ok', rawTags: [{ type: 'Caution',
                 reason: 'Example tag shown only in the message preview.', added_by_username: 'Fury' }] };
             const candidates = [
-                { name: 'ExampleAlpha', scanStats: { stars: 250, fkdr: 4.5, wlr: 2.1, ws: 6 }, urchin: tagged },
-                { name: 'ExampleBravo', scanStats: { stars: 489, fkdr: 8.25, wlr: 3.4, ws: 12 } },
+                { name: 'ExampleAlpha', scanStats: { stars: 250, fkdr: 4.5, wlr: 2.1, ws: 6 }, urchin: tagged, killMessage: 'Glorious' },
+                { name: 'ExampleBravo', scanStats: { stars: 489, fkdr: 8.25, wlr: 3.4, ws: 12 }, killMessage: 'Random' },
                 { name: 'ExampleCharlie', scanStats: { stars: 125, fkdr: 2.75, wlr: 1.8, ws: 0 } }
             ];
             for (const count of [1, 2, 3]) {
                 formatAutoDenickPossibleMatches('ExampleNick', candidates.slice(0, count), { getInteractiveTags })
                     .forEach(message => sendChat(client, message));
             }
+            sendChat(client, formatAutoDenickMatch('ExampleNick', candidates[0], {}, { early: true, getInteractiveTags }));
             sendChat(client, formatAutoDenickMatch('ExampleNick', candidates[0], {}, { confirmed: true, getInteractiveTags }));
             sendChat(client, formatAutoDenickMatch('ExampleNick', candidates[0], {}, { confirmed: true, unavailable: true, getInteractiveTags }));
             sendChat(client, formatAutoDenickNotice('unconfirmed', 'ExampleNick'));
@@ -7396,7 +7622,14 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     // Allow a few finals gained after chat, while older totals
                     // retain the existing allowance for delayed stats.
                     verifyRange: 100, verifyFinalsAhead: 4,
-                    ...(stage !== 'combined' ? { singleStatFallbackRange: 200 } : {}),
+                    ...(stage === 'combined' ? {
+                        prioritizeOverlap: true,
+                        onPossibleMatch(candidate) {
+                            if (attempt.possibleMatchAnnounced || (!testRun && !denickChatAnnouncementsEnabled) || !canContinue()) return;
+                            sendChat(client, formatAutoDenickMatch(observed.name, candidate, targets, { early: true, getInteractiveTags }));
+                            attempt.possibleMatchAnnounced = true;
+                        }
+                    } : { verifyLimit: AUTO_DENICK_SINGLE_STAT_VERIFY_LIMIT, singleStatFallbackRange: 200 }),
                     includeScanStats: true, isCurrent: canContinue
                 });
 
@@ -7407,6 +7640,15 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 }
                 attempt.complete = true;
                 const { candidates } = lookup;
+                if (lookup.cachedVerification) {
+                    if (stage === 'combined') observed.done = true;
+                    if (announcementsEnabled && candidates.length && (stage === 'combined' || candidates.length <= 3)) {
+                        sendChat(client, '\u00a7b[AutoDenick] \u00a77Checked against cached Aurora stats. Matches are tentative.');
+                        formatAutoDenickPossibleMatches(observed.name, candidates, { getInteractiveTags })
+                            .forEach(message => sendChat(client, message));
+                    }
+                    return;
+                }
                 if (stage !== 'combined') {
                     if (announcementsEnabled) {
                         if (candidates.length > 3) return;
@@ -7472,7 +7714,9 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     isCurrent: () => isAttemptCurrent() && getAutoDenickResult(observed.name) === result
                 }).catch(() => {
                     if (isAttemptCurrent() && getAutoDenickResult(observed.name) === result && denickChatAnnouncementsEnabled) {
-                        sendChat(client, formatAutoDenickMatch(observed.name, { ...result, urchin: best.urchin }, targets, { confirmed: true, unavailable: true, getInteractiveTags }));
+                        sendChat(client, formatAutoDenickMatch(observed.name, {
+                            ...result, urchin: best.urchin, killMessage: best.killMessage
+                        }, targets, { confirmed: true, unavailable: true, getInteractiveTags }));
                     }
                 });
                 if (isTabStatsActiveInGame() && gameRoster.has(observed.name)) {
@@ -7685,10 +7929,20 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             }
             if (bedwarsPregameActive) leaveBedwarsPregame({ preserveProfiles: false, reason: 'duel_start' });
             bedwarsDuelConfirmed = true;
+            const modeDef = matchDuelsMode(modeName, DUELS_MODE_DEFS);
+            const previousMode = duelsState.modeDef;
+            const modeChanged = previousMode?.id !== modeDef?.id;
+            const entering = !duelsState.active;
+            // The shared Bed Wars instructions can follow a Rush-specific heading.
+            if (!entering && duelsState.modeDef?.id === 'bed_rush_duel' && modeDef?.id === 'bedwars_duel') {
+                return true;
+            }
             if (!duelsState.active) duelsState.sessionId += 1;
             duelsState.active = true;
             duelsState.modeName = modeName;
-            duelsState.modeDef = matchDuelsMode(modeName, DUELS_MODE_DEFS);
+            duelsState.modeDef = modeDef;
+            if (entering || modeChanged) scheduleDuelsStatsRefresh();
+            if (!previousMode && nicknameDuelsSession === duelsState.sessionId) scheduleDuelsAutoScan();
             return true;
         }
 
@@ -7702,6 +7956,13 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             // Hand players back while the duel still decides how: deleting our
             // team alone leaves them in none, with a plain white nametag.
             if (nametagOverlayEnabled) clearNametagTeams({ restoreOriginalTeams: duelsState.active });
+            if (duelsStatsRefreshTimer) clearTimeout(duelsStatsRefreshTimer);
+            duelsStatsRefreshTimer = null;
+            for (const name of duelsPlayerProfiles.keys()) {
+                clearTabStatsDisplay(name);
+                if (overlayPlayerStats.get(nickKey(name))?.mode === 'DUELS') overlayPlayerStats.delete(nickKey(name));
+            }
+            duelsPlayerProfiles.clear();
             duelsState = { active: false, modeDef: null, modeName: '', opponents: [], sessionId: duelsState.sessionId + 1 };
         }
 
@@ -7711,8 +7972,14 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         function updateDuelsStateFromScoreboard() {
             const title = getCurrentScoreboardTitle();
             const lines = getScoreboardLineList();
+            if (isDuelsLobbyScoreboard(title, lines)) {
+                bedwarsDuelConfirmed = false;
+                if (duelsState.active) clearDuelsState('duels_lobby');
+                return true;
+            }
             const info = extractDuelsInfoFromScoreboard(lines);
-            const bedwarsDuelMode = bedwarsDuelsIntroMode(title) || bedwarsDuelsIntroMode(info.modeName);
+            const bedwarsTitleMode = bedwarsDuelsIntroMode(title);
+            const bedwarsDuelMode = bedwarsDuelsIntroMode(info.modeName) || bedwarsTitleMode;
             if (bedwarsDuelMode) observeBedwarsDuelsIntro(bedwarsDuelMode);
             const scoreboardText = `${title} ${lines.join(' ')}`;
             if (bedwarsDuelConfirmed) {
@@ -7720,16 +7987,20 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 const newLobby = detectLobbyFromScoreboard(scoreboardText)
                     || isBedwarsPregameScoreboard(scoreboardText);
                 const otherMode = compactTitle && !['BEDWARS', 'DUELS'].includes(compactTitle)
-                    && !/^BEDWARS(?:RUSH)?DUELS?$/.test(compactTitle);
+                    && !bedwarsTitleMode && !/^BED(?:WARS(?:RUSH)?|RUSH)DUELS?$/.test(compactTitle);
                 if (newLobby || otherMode) bedwarsDuelConfirmed = false;
-                else if (!isDuelsScoreboard(title, lines)) return true;
+                else if (!isDuelsScoreboard(title, lines)) {
+                    if (isNametagOverlayActiveDuels()) scheduleNametagSync();
+                    return true;
+                }
             }
             if (!isDuelsScoreboard(title, lines)) {
                 if (duelsState.active) clearDuelsState('left_duel');
                 return false;
             }
 
-            const modeDef = info.modeName ? matchDuelsMode(info.modeName, DUELS_MODE_DEFS) : duelsState.modeDef;
+            const previousMode = duelsState.modeDef;
+            const modeDef = info.modeName ? matchDuelsMode(info.modeName, DUELS_MODE_DEFS) : previousMode;
             const enteringNew = !duelsState.active;
             const modeChanged = modeDef && duelsState.modeDef?.id !== modeDef.id;
             if (enteringNew) duelsState.sessionId += 1;
@@ -7741,35 +8012,26 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (duelsState.opponents.length === 0 && info.opponents.length > 0) {
                 duelsState.opponents = info.opponents;
             }
-            // Feed the nametag overlay. Refetch when we first enter a duel, when
-            // the mode changes (WLR/KDR are per-mode), or while any roster player
-            // still lacks stats (the tab list can populate after the sidebar).
-            // Otherwise just resync. The refresh is debounced so scoreboard ticks
-            // don't storm the API.
-            if (nametagOverlayEnabled && duelsState.active) {
-                const missingStats = duelsNametagRosterNames().some(n => !overlayPlayerStats.get(nickKey(n)));
-                if (enteringNew || modeChanged || missingStats) {
-                    scheduleDuelsNametagRefresh(enteringNew || modeChanged ? 400 : 900);
-                } else {
-                    scheduleNametagSync();
-                }
-            }
+            if (enteringNew || modeChanged) scheduleDuelsStatsRefresh();
+            if (!previousMode && modeDef && nicknameDuelsSession === duelsState.sessionId) scheduleDuelsAutoScan();
+            if (isNametagOverlayActiveDuels()) scheduleNametagSync();
             return true;
         }
 
-        function scheduleDuelsAutoScan(delay = 2500) {
-            if (!autoScanOnGameStart) return;
+        function scheduleDuelsAutoScan() {
+            if (!autoScanOnGameStart || !duelsState.modeDef) return;
             if (state.scanMode === 'off') return;
-            if (duelsAutoScanTimer) clearTimeout(duelsAutoScanTimer);
+            if (duelsAutoScanTimer) return;
             const scanSessionId = duelsState.sessionId;
             duelsAutoScanTimer = setTimeout(() => {
                 duelsAutoScanTimer = null;
                 if (duelsState.sessionId !== scanSessionId || !duelsState.active) return;
                 runDuelsScan({ silent: true }).catch(() => {});
-            }, delay);
+            }, 0);
         }
 
         async function runDuelsScan({ silent = false } = {}) {
+            const overall = statsProvider === 'aurora' && !hasUsableHypixelStatsKey();
             if (!duelsState.active) {
                 if (!silent) sendChat(client, '§cScan for duels is only available while you are in a duel.');
                 return false;
@@ -7778,7 +8040,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (duelsState.opponents.length === 0 || !duelsState.modeDef) {
                 updateDuelsStateFromScoreboard();
             }
-            if (!duelsState.modeDef) {
+            if (!duelsState.modeDef && !overall) {
                 if (!silent) sendChat(client, '§cCould not determine the duel mode yet — try /scan again in a moment.');
                 return false;
             }
@@ -7787,11 +8049,12 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 return false;
             }
             const scanSessionId = duelsState.sessionId;
+            const scanSignal = statsLookupRetryController.signal;
             nicknameDuelsScansPending++;
             try { return await performDuelsScan(client, {
                 opponents: duelsState.opponents.slice(),
-                modeDef: duelsState.modeDef,
-                isStillActive: () => duelsState.sessionId === scanSessionId && duelsState.active
+                modeDef: overall ? DUELS_MODE_DEFS[0] : duelsState.modeDef,
+                isStillActive: () => !scanSignal.aborted && duelsState.sessionId === scanSessionId && duelsState.active
             }); } finally { nicknameDuelsScansPending--; nicknameSharing.request(); }
         }
 
@@ -7893,7 +8156,29 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const serverId = pregameLobbyIdForScoreboard(scoreboardText);
             if (serverId) activeMatchServerId = serverId;
             if (serverId && activeSessionGameMetadata) activeSessionGameMetadata.serverId = serverId;
+            if (serverId && currentGamemode === 'BEDWARS' && activeSessionGameMetadata && !activeSessionGameMetadata.map) {
+                const recoveredMap = recoverBedwarsMatchMap(serverId);
+                if (recoveredMap) {
+                    activeSessionGameMetadata.map = recoveredMap;
+                    reapplyTabStatsFromCache();
+                }
+            }
             if (serverId && !sessionGameFinalized) sessionTracker.noteServerId(serverId);
+        }
+
+        function recoverBedwarsMatchMap(serverId) {
+            if (!serverId) return null;
+            // The same server can identify the map even when the returning
+            // player's live team packets prevent restoring the old roster.
+            if (lastMatchSnapshot?.username === client.username && lastMatchSnapshot.mode === 'BEDWARS'
+                && lastMatchSnapshot.serverId === serverId && Date.now() - lastMatchSnapshot.at <= LAST_MATCH_SNAPSHOT_TTL
+                && lastMatchSnapshot.sessionGameMetadata?.map) {
+                return lastMatchSnapshot.sessionGameMetadata.map;
+            }
+            if (reconnectMapSnapshot?.serverId === serverId && Date.now() - reconnectMapSnapshot.at <= LAST_MATCH_SNAPSHOT_TTL) {
+                return reconnectMapSnapshot.map;
+            }
+            return null;
         }
 
         function notePrivateSessionGame(scoreboardText = getCurrentScoreboardText()) {
@@ -7955,7 +8240,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 ? observePendingPlayerProfile(name, onPrimaryProfile) : () => {};
             try {
                 const profile = await pending;
-                if (!profile?.data?.player || profile.data.lookupFailed || profile.data.isNicked || profile.pregameRealName) return null;
+                if (!profile?.data?.player || profile.data.lookupFailed || profile.data.isNicked
+                    || profile.data.bedwarsSummary || profile.pregameRealName) return null;
                 return {
                     data: profile.data,
                     fromCache: true
@@ -7983,6 +8269,43 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             return pending;
         }
 
+        function canUseKhadowBedwars() {
+            return !state.apiKillSwitchEnabled && !connectionTimersCleared
+                && !hasUsableHypixelStatsKey();
+        }
+
+        async function getBedwarsDisplayProfile(name, lookup = {}, rosterUuid) {
+            let profile = await getPlayerDataWithNickDetection(name, lookup);
+            if (!canUseKhadowBedwars() || lookup.requireHypixel || lookup.requireAurora
+                || !isValidPlayerName(name) || isRosterProfileMismatch(profile, rosterUuid)) return profile;
+
+            if (statsProvider === 'aurora' && profile?.data?.lookupErrorType === 'stats_provider_changed') {
+                profile = await getPlayerDataWithNickDetection(name, lookup);
+            }
+            const failure = profile?.data?.lookupErrorType;
+            const auroraFailed = ['aurora_profile_missing', 'aurora_profile_error'].includes(failure);
+            const noAurora = !keys.aurora && ['hypixel_key_failed', 'hypixel_key_unavailable', 'hypixel_all_keys_unavailable'].includes(failure);
+            if (!auroraFailed && !noAurora) return profile;
+            const signal = statsLookupRetryController.signal;
+            const uuid = normalizeUuid(profile.data.verifiedAccountUuid || lookup.realUuid
+                || await resolveAccountUuid(name).catch(() => null));
+            if (!uuid || signal.aborted || !canUseKhadowBedwars()
+                || (normalizeUuid(rosterUuid) && normalizeUuid(rosterUuid) !== uuid)) return profile;
+
+            const bedwarsSummary = await lookupKhadowBedwars(name, uuid, signal);
+            if (!bedwarsSummary || signal.aborted || !canUseKhadowBedwars()) return profile;
+            const urchin = lookup.urchinOverride || await getUrchinRaw(name, uuid, { priority: lookup.apiPriority })
+                .catch(() => makeUrchinData({ ok: false, requestStatus: 'failed' }));
+            if (signal.aborted || !canUseKhadowBedwars()) return profile;
+            return { data: {
+                player: { uuid, displayname: name, stats: {}, achievements: { bedwars_level: bedwarsSummary.stars } },
+                bedwarsSummary,
+                statsProvider: 'khadow',
+                urchin,
+                ping: makePingData({ ok: false, requestStatus: 'not_checked' })
+            }, fromCache: false };
+        }
+
         async function getStatsProfileForRosterPlayer(name, options = {}) {
             const denickResult = options.denickResult !== undefined
                 ? options.denickResult
@@ -8007,12 +8330,16 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     ? makeFallbackPlayerProfile(name, { isNicked: true, status: '§cNicked Account' })
                     : profile;
             };
-            const onPrimaryProfile = options.lookup?.onPrimaryProfile;
+            const request = options.lookup;
+            const onPrimaryProfile = request?.onPrimaryProfile;
             const lookup = typeof onPrimaryProfile === 'function'
-                ? { ...options.lookup, onPrimaryProfile: profile => onPrimaryProfile(validateIdentity(profile)) }
-                : options.lookup || {};
-            return validateIdentity(await getCachedOrPendingPregameChatProfile(name, lookup.onPrimaryProfile)
-                || await getPlayerDataWithNickDetection(name, lookup));
+                ? { ...request, onPrimaryProfile: profile => onPrimaryProfile(validateIdentity(profile)) }
+                : request || {};
+            return validateIdentity(await (!(statsProvider !== 'hypixel' && lookup.requireHypixel)
+                && getCachedOrPendingPregameChatProfile(name, lookup.onPrimaryProfile))
+                || await (options.allowKhadow && currentGamemode === 'BEDWARS'
+                    ? getBedwarsDisplayProfile(name, lookup, lobbyPlayers.get(name)?.uuid)
+                    : getPlayerDataWithNickDetection(name, lookup)));
         }
 
         function leaveBedwarsPregame(options = {}) {
@@ -8116,6 +8443,92 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             return true;
         }
 
+        function offerFirstRushMapping() {
+            if (!firstRushDebugEnabled) return;
+            const map = bedwarsPregameMap;
+            const key = firstRushMapKey(map);
+            if (!key || firstRushMaps.get(map) !== undefined) return;
+            if (firstRushPrompt?.sessionId === bedwarsPregameSessionId && firstRushPrompt.key === key) return;
+
+            const id = ++firstRushPromptId;
+            firstRushPrompt = { map, key, id, sessionId: bedwarsPregameSessionId };
+            const choices = [
+                ['side', 'SIDE', 'aqua'],
+                ['diagonal', 'DIAGONAL', 'yellow'],
+                ['none', 'STRONGEST TEAM', 'gray']
+            ];
+            sendChat(client, {
+                text: '',
+                extra: [
+                    { text: '§8[§4First Rush§8] §7' },
+                    { text: map, color: 'white' },
+                    { text: '§7 — choose your first rush: ' },
+                    ...choices.map(([route, label, color]) => ({
+                        text: '[%LABEL%] '.replace('%LABEL%', label),
+                        color,
+                        clickEvent: { action: 'run_command', value: '/firstrush choose ' + id + ' ' + route }
+                    }))
+                ]
+            });
+        }
+
+        async function handleFirstRushCommand(words) {
+            const prefix = '§8[§4First Rush§8] ';
+            const [action = '', ...values] = words;
+            const sub = action.toLowerCase();
+            if (sub === 'debug') {
+                const setting = String(values[0] || '').toLowerCase();
+                if (values.length !== 1 || !['on', 'off', 'status'].includes(setting)) {
+                    sendChat(client, prefix + '§7Use §f/firstrush debug on|off|status§7.');
+                    return;
+                }
+                if (setting !== 'status') firstRushDebugEnabled = setting === 'on';
+                sendChat(client, prefix + '§7Map editing is ' + (firstRushDebugEnabled ? '§aon§7.' : '§coff§7.'));
+                if (setting === 'on' && bedwarsPregameActive) offerFirstRushMapping();
+                return;
+            }
+            if (!firstRushDebugEnabled) {
+                sendChat(client, prefix + '§7Use §f/firstrush debug on §7to edit first rushes.');
+                return;
+            }
+            const choosing = sub === 'choose';
+            const removing = sub === 'remove';
+            const updating = ['set', 'add', 'modify'].includes(sub);
+            const map = choosing ? firstRushPrompt?.map : (removing ? values : values.slice(1)).join(' ');
+            const route = removing ? null : parseFirstRushRoute(choosing ? values[1] : values[0]);
+
+            if (choosing && (String(firstRushPrompt?.id) !== values[0] || !['side', 'diagonal', 'none'].includes(route))) {
+                sendChat(client, prefix + '§7That choice expired. Use §f/firstrush set §7to edit the map.');
+                return;
+            }
+            if ((!choosing && !removing && !updating) || !firstRushMapKey(map) || (!removing && !route)) {
+                sendChat(client, prefix + '§7Use §f/firstrush set <side|diagonal|none> <map> §7or §f/firstrush remove <map>§7.');
+                sendChat(client, prefix + '§7For custom team pairs, use §f/firstrush set red:gray,blue:green <map>§7.');
+                return;
+            }
+            try {
+                const result = await firstRushMaps.update(map, route, { onlyIfMissing: choosing });
+                if (result === 'exists' || result === 'missing') {
+                    sendChat(client, prefix + (result === 'exists' ? '§7This map already has a saved choice.' : '§7This map has no saved choice.'));
+                    return;
+                }
+                sendChat(client, prefix + (removing
+                    ? '§aRemoved the first rush for §f' + map + '§a.'
+                    : '§aSaved §f' + map + '§a as §f' + (route === 'none' ? 'STRONGEST TEAM' : route.toUpperCase()) + '§a.'));
+                if (currentGamemode === 'BEDWARS' && firstRushMapKey(activeSessionGameMetadata?.map) === firstRushMapKey(map)) {
+                    if (result === 'saved') {
+                        clearTimeout(firstRushSelectionTimer);
+                        firstRushSelectionTimer = null;
+                        firstRushSelection = null;
+                    }
+                    reapplyTabStatsFromCache();
+                }
+            } catch (error) {
+                console.warn('[BedwarsFirstRush] Could not save mapping:', error.message || error);
+                sendChat(client, prefix + '§cCould not save your map choice.');
+            }
+        }
+
         function updateBedwarsPregameStateFromScoreboard(scoreboardText = '') {
             if (!isBedwarsPregameScoreboard(scoreboardText)) return false;
             const lobbyId = pregameLobbyIdForScoreboard(scoreboardText);
@@ -8140,6 +8553,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             // Store only after a possible lobby replacement, so an abandoned
             // pregame's map can never be attached to the lobby we just joined.
             if (map) bedwarsPregameMap = map;
+            if (map) offerFirstRushMapping();
             const localQueue = requeueCommandForScoreboard(scoreboardText);
             if (!localQueue.fallback) bedwarsPregameLocalQueue = localQueue;
             if (/\b(dream|dreams|ultimate|voidless|castle|lucky|armed|rush|swap|underworld|private)\b/i.test(scoreboardText)) {
@@ -8513,7 +8927,12 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
 
         async function getOverlayPlayerData(name, mode = currentGamemode || 'BEDWARS', source = 'manual', lookupOptions = {}) {
             const manualLookup = String(source || '').toLowerCase().startsWith('manual');
-            const profile = await getPlayerDataWithNickDetection(name, { ...lookupOptions, forceRefresh: manualLookup });
+            const signal = statsLookupRetryController.signal;
+            const lookup = { ...lookupOptions, forceRefresh: manualLookup };
+            const profile = await (mode === 'BEDWARS'
+                ? getBedwarsDisplayProfile(name, lookup, lobbyPlayers.get(name)?.uuid)
+                : getPlayerDataWithNickDetection(name, lookup));
+            if (signal.aborted) return null;
             return rememberOverlayPlayer(name, profile, {
                 mode,
                 source,
@@ -8630,6 +9049,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         function renderPregameChatPlayerStats(name, profile) {
             if (hidePregamePartyMember(name)) return;
             const data = profile?.data || {};
+            if (isAuroraProfileMissing(data)) return;
             const player = data.player || {};
             const realName = profile?.pregameRealName || '';
             if (data.isNicked && !realName) {
@@ -8643,10 +9063,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             }
 
             const bedwars = player.stats?.Bedwars || {};
-            const stars = numberOr(player.achievements?.bedwars_level, 0);
-            const fkdr = ratioValue(bedwars.final_kills_bedwars, bedwars.final_deaths_bedwars);
-            const wlr = ratioValue(bedwars.wins_bedwars, bedwars.losses_bedwars);
-            const winstreak = numberOr(bedwars.winstreak, 0);
+            const summary = data.bedwarsSummary;
+            const stars = summary ? summary.stars : numberOr(player.achievements?.bedwars_level, 0);
+            const fkdr = summary ? summary.fkdr : ratioValue(bedwars.final_kills_bedwars, bedwars.final_deaths_bedwars);
+            const wlr = summary ? summary.wlr : ratioValue(bedwars.wins_bedwars, bedwars.losses_bedwars);
+            const winstreak = summary ? summary.ws : numberOr(bedwars.winstreak, 0);
             const averagePing = numberOr(data.ping?.avgPing, -1);
             const latestPing = numberOr(data.ping?.ping, -1);
             const ping = averagePing >= 0 ? averagePing : latestPing;
@@ -8654,10 +9075,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const line = {
                 text: '§b§lPregame §8» ',
                 extra: [{
-                    text: `${formatBedwarsPrestige(stars)} ${rankedName} §8(${getPingColor(ping)}${Math.round(ping)}ms§8)`
-                        + ` §7| §fFKDR: ${getFkdrColor(fkdr)}${fkdr.toFixed(2)}`
-                        + ` §7| §fWLR: ${getWlrColor(wlr)}${wlr.toFixed(2)}`
-                        + ` §7| §fWS: ${getWsColor(winstreak)}${winstreak}`
+                    text: (Number.isFinite(stars) ? `${formatBedwarsPrestige(stars)} ` : '') + rankedName
+                        + (!summary || ping >= 0 ? ` §8(${getPingColor(ping)}${Math.round(ping)}ms§8)` : '')
+                        + (Number.isFinite(fkdr) ? ` §7| §fFKDR: ${getFkdrColor(fkdr)}${fkdr.toFixed(2)}` : '')
+                        + (Number.isFinite(wlr) ? ` §7| §fWLR: ${getWlrColor(wlr)}${wlr.toFixed(2)}` : '')
+                        + (!summary || winstreak > 0 ? ` §7| §fWS: ${getWsColor(winstreak)}${winstreak}` : '')
                 }]
             };
             line.extra.push(...getInteractiveTags(data.urchin, data.player?.displayname || data.player?.name));
@@ -8716,18 +9138,20 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             };
         }
 
+        function getPregameRosterUuid(name) {
+            const key = nickKey(name);
+            for (const [visibleName, info] of lobbyPlayers) {
+                if (nickKey(visibleName) === key && info?.inTab !== false) return info?.uuid;
+            }
+            return null;
+        }
+
         const lookupPregameIdentity = createPregameIdentityLookup({
-            lookupNick: name => getPlayerDataWithNickDetection(name, { preferCache: true }),
-            lookupReal: (name, known) => getPlayerData(name, { includeErrors: true, preferCache: true, realUuid: known.realUuid }),
+            lookupNick: name => getBedwarsDisplayProfile(name, { preferCache: true }, getPregameRosterUuid(name)),
+            lookupReal: (name, known) => getBedwarsDisplayProfile(name, { preferCache: true, realUuid: known.realUuid }),
             getKnownDenick: findKnownDenickByNick,
             getPendingDenick: pendingDenickForPlayer,
-            getRosterUuid: name => {
-                const key = nickKey(name);
-                for (const [visibleName, info] of lobbyPlayers) {
-                    if (nickKey(visibleName) === key && info?.inTab !== false) return info?.uuid;
-                }
-                return null;
-            },
+            getRosterUuid: getPregameRosterUuid,
             isDetectedNick: isDetectedNickedPlayer,
             makeFallback: makeFallbackPlayerProfile
         });
@@ -8757,12 +9181,25 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 });
             }
 
+            let lookupSignal = statsLookupRetryController.signal;
+            let lookupPromise;
             try {
-                const lookupPromise = lookupPregameIdentity(target);
+                lookupPromise = lookupPregameIdentity(target);
                 pregameChatLookupPromises.set(playerKey, lookupPromise);
-                const profile = await lookupPromise;
-                if (sessionId !== bedwarsPregameSessionId || !bedwarsPregameActive || gameActive) return true;
-                if (profile?.data?.player && !profile.data.lookupFailed && !profile.data.isNicked && !profile.pregameRealName) {
+                let profile = await lookupPromise;
+                if (lookupSignal.aborted && sessionId === bedwarsPregameSessionId && bedwarsPregameActive && !gameActive
+                    && pregameChatStatsEnabled && !state.apiKillSwitchEnabled && !connectionTimersCleared
+                    && !pregameChatLookupPromises.has(playerKey)) {
+                    // A rejected Hypixel key can switch providers during the first chat lookup.
+                    lookupSignal = statsLookupRetryController.signal;
+                    lookupPromise = lookupPregameIdentity(target);
+                    pregameChatLookupPromises.set(playerKey, lookupPromise);
+                    pregameChatLookupsInFlight.add(playerKey);
+                    profile = await lookupPromise;
+                }
+                if (lookupSignal.aborted || sessionId !== bedwarsPregameSessionId || !bedwarsPregameActive || gameActive) return true;
+                if (profile?.data?.player && !profile.data.lookupFailed && !profile.data.isNicked
+                    && !profile.data.bedwarsSummary && !profile.pregameRealName) {
                     pregameChatPlayerProfiles.set(playerKey, {
                         profile,
                         timestamp: Date.now()
@@ -8770,7 +9207,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 }
 
                 const { knownDenick, dodgeProfile } = await resolveKnownPregameDenickForDodge(target, profile);
-                if (sessionId !== bedwarsPregameSessionId || !bedwarsPregameActive || gameActive) return true;
+                if (lookupSignal.aborted || sessionId !== bedwarsPregameSessionId || !bedwarsPregameActive || gameActive) return true;
 
                 const row = rememberOverlayPlayer(target, profile, {
                     mode: 'BEDWARS',
@@ -8791,16 +9228,20 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     manualAddedAt: Date.now()
                 });
                 renderPregameChatPlayerStats(target, profile);
-                autoDodger.maybeSchedule(target, dodgeProfile, { knownDenick });
+                if (!dodgeProfile?.data?.bedwarsSummary) {
+                    autoDodger.maybeSchedule(target, dodgeProfile, { knownDenick });
+                }
                 return true;
             } catch (error) {
-                if (sessionId === bedwarsPregameSessionId && bedwarsPregameActive && !gameActive && !hidePregamePartyMember(target)) {
+                if (!lookupSignal.aborted && sessionId === bedwarsPregameSessionId && bedwarsPregameActive && !gameActive && !hidePregamePartyMember(target)) {
                     sendChat(client, `§b§lPregame §8» §6[FAIL] §f${target} §7- §c${error.message || 'Stats lookup failed'}`);
                 }
                 return false;
             } finally {
-                pregameChatLookupsInFlight.delete(playerKey);
-                pregameChatLookupPromises.delete(playerKey);
+                if (pregameChatLookupPromises.get(playerKey) === lookupPromise) {
+                    pregameChatLookupsInFlight.delete(playerKey);
+                    pregameChatLookupPromises.delete(playerKey);
+                }
             }
         }
 
@@ -9457,9 +9898,12 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const mode = currentGamemode;
             applyKnownDenickFromHistory(name, 'overlay_history', { queueUpdates: false });
             const knownDenickResult = getAutoDenickResult(name);
+            const signal = statsLookupRetryController.signal;
             const profile = await getStatsProfileForRosterPlayer(name, {
-                denickResult: knownDenickResult
+                denickResult: knownDenickResult,
+                allowKhadow: true
             });
+            if (signal.aborted) return;
             if (sessionId !== gameSessionId || currentGamemode !== mode || !gameRoster.has(name) || !isEligibleForCurrentGameRoster(name)) return;
 
             if (profile?.data?.isNicked) markNickedPlayer(name, 'overlay');
@@ -9470,8 +9914,12 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const denickResult = getAutoDenickResult(name);
             let displayProfile = profile;
             if (denickResult?.realName) {
-                const realProfile = await getPlayerData(denickResult.realName, { includeErrors: true, realUuid: denickResult.realUuid });
-                if (realProfile?.data?.player && !realProfile.error) {
+                const lookup = { includeErrors: true, realUuid: denickResult.realUuid };
+                const realProfile = mode === 'BEDWARS'
+                    ? await getBedwarsDisplayProfile(denickResult.realName, lookup)
+                    : await getPlayerData(denickResult.realName, lookup);
+                if (signal.aborted) return;
+                if (realProfile?.data?.player && !realProfile.error && !realProfile.data.lookupFailed && !realProfile.data.isNicked) {
                     displayProfile = realProfile;
                     rememberPlayerActiveCosmetics(name, realProfile.data, 'denick_overlay');
                     rememberPlayerActiveCosmetics(denickResult.realName, realProfile.data, 'denick_overlay');
@@ -9825,6 +10273,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 sessionGameEvents: activeSessionGameEvents.slice(),
                 sessionGameFinalized,
                 sessionGameMetadata: activeSessionGameMetadata ? { ...activeSessionGameMetadata } : null,
+                firstRushSelection: firstRushSelection?.sessionId === gameSessionId ? firstRushSelection : null,
                 detectedNickedPlayers: Array.from(detectedNickedPlayers.entries()),
                 nickCapablePlayers: Array.from(nickCapablePlayers.entries()),
                 autoDenickStats: Array.from(autoDenickStats, ([key, observed]) => [key, cloneAutoDenickObservation(observed)]),
@@ -9861,6 +10310,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             scanInProgressPromise = null;
             gameActive = true;
             presentAtGameStart = false;
+            bedwarsTeamwipes.reset();
             currentGamemode = snapshot.mode;
             // We only got here because the ids agree or one side never learned
             // one, so adopt whichever we know and keep refreshing from there.
@@ -9877,6 +10327,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             renewStatsLookupRecovery();
             gameSessionId += 1;
             sessionGameFinalized = Boolean(snapshot.sessionGameFinalized);
+            firstRushSelection = snapshot.firstRushSelection
+                ? { ...snapshot.firstRushSelection, sessionId: gameSessionId } : null;
             activeSessionGameEvents = Array.isArray(snapshot.sessionGameEvents)
                 ? snapshot.sessionGameEvents.map(event => normalizeGameEvent(event, { startedAt: gameStartTime }))
                 : [];
@@ -10028,12 +10480,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
 
             scanInProgress = true;
             const scanSessionId = gameSessionId;
-            const scanStillActive = () => scanSessionId === gameSessionId && isScanActiveInGame();
+            const scanSignal = statsLookupRetryController.signal;
+            const scanStillActive = () => !scanSignal.aborted && scanSessionId === gameSessionId && isScanActiveInGame();
 
-            // Open a live /share stream so each eligible player broadcasts as
-            // their result resolves, without waiting for their team or the
-            // whole scan. Used for auto-share and for a manual /share that has
-            // to run its own scan first. Cancel any previous stream.
+            // Give Share the live scan results. The selected method decides
+            // whether to send by player, by team, or after the scan.
             const shareRequest = share || (state.shareTagsAuto ? { source: 'auto' } : null);
             let shareStream = null;
             if (shareRequest) {
@@ -10047,7 +10498,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 activeShareStream = shareStream;
             }
 
-            scanInProgressPromise = (async () => {
+            const work = (async () => {
                 await performFullScan(client, lobbyPlayers, detectedNickedPlayers, myTeam, {
                     gameActive,
                     gameRoster,
@@ -10059,22 +10510,26 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     isDenickAliasDuplicate,
                     isOwnPlayer: isOwnPlayerName,
                     getCachedPlayerProfile: getCachedPregameChatProfile,
-                    getPlayerProfile: (name, lookup) => getStatsProfileForRosterPlayer(name, { denickResult: null, lookup }),
+                    getPlayerProfile: (name, lookup) => getStatsProfileForRosterPlayer(name, { denickResult: null, lookup, allowKhadow: true }),
                     rememberActiveCosmetics: rememberPlayerActiveCosmetics,
                     rememberOverlayPlayer,
                     shareStream: shareStream ? { onRow: r => shareStream.onRow(r), onTeam: (k, rows) => shareStream.onTeam(k, rows) } : null,
                     isStillActive: scanStillActive
                 });
+                if (!scanStillActive()) return false;
                 // Scan refreshed overlayPlayerStats, so refresh the above-head
                 // name tags too (works even when Tab Stats is off).
                 scheduleNametagSync();
                 return true;
             })();
+            scanInProgressPromise = work;
             try {
-                return await scanInProgressPromise;
+                return await work;
             } finally {
-                scanInProgress = false;
-                scanInProgressPromise = null;
+                if (scanInProgressPromise === work) {
+                    scanInProgress = false;
+                    scanInProgressPromise = null;
+                }
                 if (shareStream) {
                     shareStream.end();
                     if (activeShareStream === shareStream) activeShareStream = null;
@@ -10122,6 +10577,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (!isSupportedTabStatsMode(mode)) return;
             stopLookingFor('you joined a game');
             if (gameActive && observedStart && !presentAtGameStart && activeSessionGameMetadata?.disconnected) {
+                if (mode === 'BEDWARS' && currentGamemode === mode && activeMatchServerId
+                    && pregameLobbyIdForScoreboard(getCurrentScoreboardText()) === activeMatchServerId) return;
                 resetMatchState({ keepMode: true });
             }
             const startingNewGame = !gameActive;
@@ -10150,6 +10607,9 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 });
             }
             const alreadyActiveSameMode = gameActive && currentGamemode === mode;
+            if (!alreadyActiveSameMode) bedwarsTeamwipes.reset();
+            // A sidebar can identify a game we joined after some of its finals.
+            if (mode === 'BEDWARS' && localObservedFromStart) bedwarsTeamwipes.start();
             setCurrentGamemode(mode);
 
             if (!gameActive) {
@@ -10172,7 +10632,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 gameSessionId += 1;
                 denickMigrationNotice.notify(client);
                 startSessionGameEventCapture(mode, {
-                    map: pregameMap,
+                    map: pregameMap || (mode === 'BEDWARS' ? recoverBedwarsMatchMap(activeMatchServerId) : null),
                     ...(resumedSessionGame ? { disconnected: true } : {}),
                     ...(localQueue || resumedSessionGame?.variant ? { variant: localQueue?.label || resumedSessionGame.variant } : {})
                 });
@@ -10339,6 +10799,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             gameRoster.clear();
             currentGamePlayerNames.clear();
             currentGameTeams.clear();
+            bedwarsTeamwipes.reset();
             activePlayerCosmetics.clear();
             overlayPlayerStats.clear();
             clearAllTabStatsDisplays();
@@ -10551,6 +11012,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     rememberCurrentGamePlayerName(playerName);
                     rememberCurrentGameTeam(playerName);
                     scheduleBedwarsClientTeamSync();
+                    if (isBedwarsTeam && cachedTeamName !== baseTeamName) reapplyCachedTabStatsForPlayer(playerName);
                     queueTabStatsUpdate(playerName, delayBase + index * 75);
                 }
             });
@@ -10699,6 +11161,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         const tabStatsGuildTags = new Map();
         const tabStatsSessionStats = new Map();
         let tabStatsSupplementalGeneration = 0;
+        let firstRushSelection = null;
+        let firstRushSelectionTimer = null;
         const syntheticBedwarsTeams = new Map();
         const ENABLE_SYNTHETIC_BEDWARS_TEAMS = false;
         // Name-tag overlay (above-head): client-only teams created ONLY for
@@ -10708,11 +11172,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         const nametagGuildTags = new Map();  // nickKey -> guild tag string (lazy)
         const nametagSessionStats = new Map(); // nickKey -> { fkdr, wlr, wins, finals } (lazy)
         const duelsNameColors = new Map();   // nickKey -> last colour Hypixel's team prefix gave them
-        const duelsUnseatedPlayers = new Set(); // names in no team while invisible
         let nametagSyncTimer = null;
         let nametagFetchTimers = new Set();
         let nametagConfigRefreshTimer = null;
-        let duelsNametagRefreshTimer = null;
+        const duelsPlayerProfiles = new Map();
+        let duelsStatsRefreshTimer = null;
         const TAB_IDENTITY_MIN_WIDTH = 138;
         const TAB_FKDR_WIDTH = 42;
         const TAB_WLR_WIDTH = 42;
@@ -10732,12 +11196,12 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         }
 
         function minecraftTextWidth(text) {
-            return stripAnsi(String(text || '')).split('').reduce((sum, char) => sum + minecraftCharWidth(char), 0);
-        }
-
-        function padMinecraftEnd(text, targetWidth) {
-            const missing = targetWidth - minecraftTextWidth(text);
-            return String(text || '') + ' '.repeat(Math.max(0, Math.ceil(missing / minecraftCharWidth(' '))));
+            const value = String(text || '');
+            const width = stripAnsi(value).split('').reduce((sum, char) => sum + minecraftCharWidth(char), 0);
+            if (!/§l/i.test(value)) return width;
+            const boldWidth = legacyTextToJsonComponent(value).extra
+                .reduce((sum, part) => sum + (part.bold ? part.text.length : 0), 0);
+            return width + boldWidth;
         }
 
         function padMinecraftStart(text, targetWidth) {
@@ -10781,7 +11245,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 }
             }
 
-            return padMinecraftEnd(identityText, tabIdentityColumnWidth);
+            const missing = tabIdentityColumnWidth - width;
+            return identityText + ' '.repeat(Math.max(0, Math.ceil(missing / minecraftCharWidth(' '))));
         }
 
         function writeTabDisplayName(uuid, displayText, raw = false) {
@@ -11126,7 +11591,9 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             Array.from(nametagTeams.keys()).forEach(key => {
                 if (activeKeys.has(key)) return;
                 const entry = nametagTeams.get(key);
-                removeNametagTeam(key, entry?.name);
+                if (!removeNametagTeam(key, entry?.name) && entry?.hidden) {
+                    removeNametagTeam(key, entry.name, { restore: false });
+                }
             });
             // Anyone we could not hand back keeps their team, and its name.
             const heldNames = new Set(Array.from(nametagTeams.entries())
@@ -11134,7 +11601,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 .map(([, entry]) => entry.teamName));
             const rows = assignNametagTeamNames(pending.map(entry => ({
                 ...entry,
-                base: originalRawTeamNameFor(entry.name)
+                base: entry.base ?? originalRawTeamNameFor(entry.name)
             })), heldNames);
 
             // The player moved (re-teamed by Hypixel, or a teammate joined their
@@ -11153,7 +11620,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 nametagTeams.delete(key);
             });
 
-            rows.forEach(({ key, name, teamName, teamState, prefix, suffix }) => {
+            rows.forEach(({ key, name, base, teamName, teamState, prefix, suffix, hidden }) => {
                 const existing = nametagTeams.get(key);
                 const color = legacyColorToPacketColor(teamState.color);
                 const friendlyFire = teamState.friendlyFire ?? 0;
@@ -11172,7 +11639,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     // Re-assert membership so our team wins if Hypixel re-grouped the player.
                     writeNametagTeam(teamName, teamState, 3, [name]);
                 }
-                nametagTeams.set(key, { teamName, prefix, suffix, name, color, friendlyFire, nameTagVisibility });
+                nametagTeams.set(key, { teamName, base, prefix, suffix, name, color, friendlyFire, nameTagVisibility, hidden });
             });
         }
 
@@ -11254,7 +11721,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             return Array.from(periods);
         }
 
-        function computeNametagFields(name, prefixBudget = MAX_TEAM_FIELD, coloredStarPrefixBudget = prefixBudget) {
+        function computeNametagFields(name, team, prefixBudget, coloredStarPrefixBudget) {
             const key = nickKey(name);
             const row = overlayPlayerStats.get(key);
             if (!row) return { prefixExtra: '', suffix: '' };
@@ -11283,6 +11750,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     suffixFallback: cfg.suffixFallback
                 },
                 isTeammate: audience === 'teammates',
+                showFreshMarker: row.isFreshBedwarsAccount && isOpposingBedwarsPlayer(name, team),
                 starBracketsEnabled: nametagStarBracketsEnabled,
                 tagDisplayMode: nametagTagDisplayMode,
                 prefixBudget,
@@ -11363,6 +11831,21 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             return true;
         }
 
+        function keepHiddenNametagTeam(pending, key, name) {
+            const existing = nametagTeams.get(key);
+            if (!existing) return;
+            // Team membership also controls Tab sorting. Keep the existing
+            // sort group while suppressing the tag and its annotation.
+            const teamState = {
+                prefix: '',
+                suffix: '',
+                color: colorValueToCode(existing.color),
+                friendlyFire: existing.friendlyFire,
+                nameTagVisibility: 'never'
+            };
+            pending.push({ key, name, base: existing.base, prefix: '', suffix: '', teamState, hidden: true });
+        }
+
         function syncNametagTeams() {
             if (isNametagOverlayActiveDuels()) {
                 syncNametagTeamsDuels();
@@ -11379,10 +11862,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 if (isDenickAliasDuplicate(name)) return;
                 const key = nickKey(name);
                 if (isPlayerEntityInvisible(name) || isPlayerHiddenByTeamRemoval(name)) {
-                    // No restore: re-adding an invisible player to any team
-                    // would force their nametag to render again. Hypixel
-                    // re-teams them itself when the invisibility ends.
-                    if (nametagTeams.has(key)) removeNametagTeam(key, name, { restore: false });
+                    keepHiddenNametagTeam(pending, key, name);
                     return;
                 }
                 const info = lobbyPlayers.get(name);
@@ -11401,7 +11881,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     prefixBudget,
                     MAX_TEAM_FIELD - String(teamDef.color || '').length
                 );
-                const { prefixExtra, suffix } = computeNametagFields(name, prefixBudget, coloredStarPrefixBudget);
+                const { prefixExtra, suffix } = computeNametagFields(name, teamDef.name, prefixBudget, coloredStarPrefixBudget);
                 if (!prefixExtra && !suffix) {
                     // Nothing to annotate: hand the player back to Hypixel's
                     // team. If that is not possible right now, fall through and
@@ -11431,6 +11911,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
 
         function scheduleNametagSync(delay = 80) {
             if (!nametagOverlayEnabled) return;
+            if (duelsState.active && nametagSyncTimer && delay > 0) return;
             if (nametagSyncTimer) clearTimeout(nametagSyncTimer);
             nametagSyncTimer = setTimeout(() => {
                 nametagSyncTimer = null;
@@ -11450,13 +11931,14 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         async function ensureNametagGuildTag(name) {
             const key = nickKey(name);
             if (nametagGuildTags.has(key)) return;
+            const signal = statsLookupRetryController.signal;
             const uuid = lobbyPlayers.get(name)?.uuid;
             if (!uuid) return;
             try {
                 const guild = await getHypixelGuildRaw(uuid);
-                nametagGuildTags.set(key, guild?.tag ? String(guild.tag) : '');
+                if (!signal.aborted) nametagGuildTags.set(key, guild?.tag ? String(guild.tag) : '');
             } catch (e) {
-                nametagGuildTags.set(key, '');
+                if (!signal.aborted) nametagGuildTags.set(key, '');
             }
         }
 
@@ -11512,17 +11994,24 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const info = lobbyPlayers.get(name);
             if (!info?.uuid) return;
             const knownDenick = getAutoDenickResult(name);
+            const signal = statsLookupRetryController.signal;
             const profile = await getStatsProfileForRosterPlayer(name, {
                 denickResult: knownDenick,
+                allowKhadow: true,
                 lookup: { apiPriority: 'game' }
             });
+            if (signal.aborted) return;
             if (!isNametagOverlayActive() || sessionId !== gameSessionId || !gameRoster.has(name)) return;
             if (profile?.data?.isNicked) markNickedPlayer(name, 'nametags');
             let displayProfile = profile;
             const denickResult = getAutoDenickResult(name);
             if (denickResult?.realName) {
-                const realProfile = await getPlayerData(denickResult.realName, { includeErrors: true, realUuid: denickResult.realUuid });
-                if (realProfile?.data?.player && !realProfile.error) displayProfile = realProfile;
+                const lookup = { includeErrors: true, realUuid: denickResult.realUuid };
+                const realProfile = currentGamemode === 'BEDWARS'
+                    ? await getBedwarsDisplayProfile(denickResult.realName, lookup)
+                    : await getPlayerData(denickResult.realName, lookup);
+                if (signal.aborted) return;
+                if (realProfile?.data?.player && !realProfile.error && !realProfile.data.lookupFailed && !realProfile.data.isNicked) displayProfile = realProfile;
             }
             rememberOverlayPlayer(name, displayProfile, {
                 mode: currentGamemode,
@@ -11539,11 +12028,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         // already pulling the roster, fetch stats for every roster player
         // (teammates included) so the configured stats can render. Reuses the
         // rate-limited lookup path and writes no tab display names.
-        function refreshNametagRosterStats() {
+        function refreshNametagRosterStats(needsProfile = () => true) {
             if (!isNametagOverlayActive() || !anyNametagAudienceEnabled()) return;
             if (isTabStatsActiveInGame()) return;
             seedGameRoster();
-            const names = Array.from(gameRoster).slice(0, 32);
+            const names = Array.from(gameRoster).slice(0, 32).filter(needsProfile);
             if (names.length === 0) return;
             const sessionId = gameSessionId;
             clearNametagFetchTimers();
@@ -11568,15 +12057,18 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const bedwarsActive = isNametagOverlayActive();
             const duelsActive = isNametagOverlayActiveDuels();
             if (!bedwarsActive && !duelsActive) return;
+            if (duelsActive) {
+                scheduleDuelsStatsRefresh();
+                scheduleNametagSync();
+                return;
+            }
             syncNametagTeams();
             if (nametagConfigRefreshTimer) clearTimeout(nametagConfigRefreshTimer);
             nametagConfigRefreshTimer = setTimeout(() => {
                 nametagConfigRefreshTimer = null;
                 const refreshBedwars = isNametagOverlayActive();
-                const refreshDuels = isNametagOverlayActiveDuels();
-                if (!refreshBedwars && !refreshDuels) return;
-                if (refreshBedwars) refreshNametagRosterStats();
-                else refreshNametagRosterStatsDuels();
+                if (!refreshBedwars) return;
+                refreshNametagRosterStats();
                 syncNametagTeams();
             }, 1200);
         }
@@ -11597,63 +12089,115 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 .map(([name]) => name);
         }
 
-        async function fetchNametagStatsForPlayerDuels(name, sessionId, options = {}) {
-            if (!isNametagOverlayActiveDuels() || sessionId !== duelsState.sessionId) return;
-            if (isDenickAliasDuplicate(name) || isOwnPlayerName(name)) return;
+        function isTabStatsActiveDuels() {
+            return duelsState.active && tabStatsEnabled && !isProxyAutoThrottleActive();
+        }
+
+        function renderDuelsPlayerStats(name, entry, { restoreTab = false } = {}) {
             const info = lobbyPlayers.get(name);
-            if (!info?.uuid) return;
-            const knownDenick = getAutoDenickResult(name);
-            const profile = await getStatsProfileForRosterPlayer(name, {
-                denickResult: knownDenick,
-                lookup: { apiPriority: 'game' }
-            });
-            if (!isNametagOverlayActiveDuels() || sessionId !== duelsState.sessionId) return;
-            if (profile?.data?.isNicked) markNickedPlayer(name, 'nametags');
-            let displayProfile = profile;
-            const denickResult = getAutoDenickResult(name);
-            if (denickResult?.realName) {
-                const realProfile = await getPlayerData(denickResult.realName, { includeErrors: true, realUuid: denickResult.realUuid });
-                if (realProfile?.data?.player && !realProfile.error) displayProfile = realProfile;
-            }
-            rememberOverlayPlayer(name, displayProfile, {
-                mode: 'DUELS',
-                duelsModeDef: duelsState.modeDef || DUELS_MODE_DEFS[0],
-                source: denickResult?.realName ? 'denick_nametags_duels' : 'nametags_duels',
-                info: lobbyPlayers.get(name) || info,
-                denickResult
-            });
-            scheduleNametagSync();
-        }
-
-        function refreshNametagRosterStatsDuels() {
-            if (!isNametagOverlayActiveDuels()) return;
-            const names = duelsNametagRosterNames().slice(0, 16);
-            if (names.length === 0) return;
-            const sessionId = duelsState.sessionId;
-            clearNametagFetchTimers();
-            const dispatch = () => {
-                if (sessionId !== duelsState.sessionId || !isNametagOverlayActiveDuels()) return;
-                names.forEach((name, index) => {
-                    const timer = setTimeout(() => {
-                        nametagFetchTimers.delete(timer);
-                        fetchNametagStatsForPlayerDuels(name, sessionId);
-                    }, index * HYPIXEL_API_GAME_MIN_SPACING_MS);
-                    nametagFetchTimers.add(timer);
+            if (!entry.profile || !info?.inTab || info.uuid !== entry.uuid) return;
+            const usesAurora = entry.profile.data?.statsProvider === 'aurora';
+            const modeDef = usesAurora ? DUELS_MODE_DEFS[0] : duelsState.modeDef || DUELS_MODE_DEFS[0];
+            if (entry.renderedProfile !== entry.profile || entry.modeId !== modeDef.id) {
+                entry.row = rememberOverlayPlayer(name, entry.profile, {
+                    mode: 'DUELS',
+                    duelsModeDef: modeDef,
+                    source: 'duels',
+                    info,
+                    denickResult: getAutoDenickResult(name)
                 });
-            };
-            dispatch();
+                entry.renderedProfile = entry.profile;
+                entry.modeId = modeDef.id;
+                scheduleNametagSync();
+            }
+            if (!isTabStatsActiveDuels() || !entry.row) return;
+
+            const row = entry.row;
+            const denickResult = getAutoDenickResult(name);
+            const alias = friendAliasForTab(name, denickResult);
+            const rawTeam = rawScoreboardTeams.get(scoreboardEntryTeams.get(name));
+            const color = alias?.color || leadingScoreboardColor(rawTeam?.prefix) || getTabNameColor(info, name);
+            const identity = `${color}${alias?.alias || name}${alias ? friendAliasSuffix(alias) : denickSuffix(name)}`;
+            const tabStatsLabelStyle = tabStatsLabelStyles.DUELS;
+            const labels = tabStatsLabelStyle === 'full'
+                ? { wlr: 'WLR', kdr: 'KDR', wins: 'WINS', ws: 'WINSTREAK' }
+                : { wlr: 'WLR', kdr: 'KDR', wins: 'W', ws: 'WS' };
+            const parts = tabStatsDuelsFields.map(field => {
+                if (field === 'name') {
+                    if (row.isNicked) return `${identity} \u00a78| ${formatNametagNick()}`;
+                    if (row.lookupFailed) return `${identity} \u00a78| \u00a76[FAIL]`;
+                    return usesAurora ? `${identity} \u00a78(Overall)` : identity;
+                }
+                if (field === 'tags') return showTagsInTabStats ? formatTabTags(row.tags, tabStatsTagDisplayMode) : '';
+                if (field === 'ws' && usesAurora) return '';
+                const value = row.stats[field];
+                if (!Number.isFinite(value)) return '';
+                const ratio = field === 'wlr' || field === 'kdr';
+                const prefix = tabStatsLabelStyle === 'value' ? '' : `\u00a77${labels[field]} `;
+                const statColor = ratio ? getDuelsRatioColor(value) : field === 'ws' ? getWsColor(value) : '\u00a7a';
+                return `${prefix}${statColor}${ratio ? value.toFixed(2) : formatInt(value)}`;
+            });
+            const text = parts.filter(Boolean).join(' \u00a78| ');
+            if (restoreTab || entry.tabText !== text || !tabStatsAppliedNames.has(name)) {
+                writeTabDisplayName(info.uuid, text);
+                tabStatsAppliedNames.add(name);
+                entry.tabText = text;
+            }
         }
 
-        function scheduleDuelsNametagRefresh(delay = 800) {
-            if (!isNametagOverlayActiveDuels()) return;
-            if (duelsNametagRefreshTimer) clearTimeout(duelsNametagRefreshTimer);
-            const sessionId = duelsState.sessionId;
-            duelsNametagRefreshTimer = setTimeout(() => {
-                duelsNametagRefreshTimer = null;
-                if (sessionId !== duelsState.sessionId || !isNametagOverlayActiveDuels()) return;
-                refreshNametagRosterStatsDuels();
-                scheduleNametagSync();
-            }, delay);
+        async function loadDuelsPlayerStats(name, entry) {
+            const { signal } = entry;
+            const denickResult = getAutoDenickResult(name);
+            const publish = profile => {
+                const info = lobbyPlayers.get(name);
+                if (signal.aborted || duelsPlayerProfiles.get(name) !== entry || !info?.inTab || info.uuid !== entry.uuid
+                    || isDenickAliasDuplicate(name) || !profile?.data) return;
+                if (profile.data.isNicked && !denickResult?.realName) markNickedPlayer(name, 'duels');
+                if (isTransientPlayerLookupFailure(profile.data) && hasRealPlayerLookupData(entry.profile?.data)) return;
+                entry.profile = profile;
+                renderDuelsPlayerStats(name, entry);
+            };
+
+            const lookup = { apiPriority: 'game', onPrimaryProfile: publish, requireHypixel: statsProvider !== 'aurora' || hasUsableHypixelStatsKey() };
+            try {
+                const profile = denickResult?.realName
+                    ? await getPlayerData(denickResult.realName, { ...lookup, includeErrors: true, realUuid: denickResult.realUuid })
+                    : await getStatsProfileForRosterPlayer(name, { denickResult, lookup });
+                publish(profile?.error ? makeFallbackPlayerProfile(name, {
+                    lookupFailed: true, errorType: profile.errorType, message: profile.message
+                }) : profile);
+            } finally {
+                if (!entry.profile || isTransientPlayerLookupFailure(entry.profile.data)) {
+                    entry.retryAt = Date.now() + 30000;
+                }
+            }
+        }
+
+        function scheduleDuelsStatsRefresh() {
+            if (duelsStatsRefreshTimer || connectionTimersCleared
+                || (!isTabStatsActiveDuels() && !isNametagOverlayActiveDuels())) return;
+            duelsStatsRefreshTimer = setTimeout(() => {
+                duelsStatsRefreshTimer = null;
+                if (connectionTimersCleared || (!isTabStatsActiveDuels() && !isNametagOverlayActiveDuels())) return;
+                const signal = statsLookupRetryController.signal;
+                for (const name of duelsNametagRosterNames().slice(0, 16)) {
+                    const uuid = lobbyPlayers.get(name)?.uuid;
+                    if (!uuid) continue;
+                    const previous = duelsPlayerProfiles.get(name);
+                    if (previous?.uuid === uuid && (!previous.retryAt || previous.retryAt > Date.now())
+                        && (!previous.signal.aborted || hasRealPlayerLookupData(previous.profile?.data))) {
+                        renderDuelsPlayerStats(name, previous);
+                        continue;
+                    }
+                    if (previous && previous.uuid !== uuid) {
+                        overlayPlayerStats.delete(nickKey(name));
+                        scheduleNametagSync();
+                    }
+                    const entry = { uuid, signal };
+                    duelsPlayerProfiles.set(name, entry);
+                    loadDuelsPlayerStats(name, entry).catch(() => {});
+                }
+            }, 0);
         }
 
         function syncNametagTeamsDuels() {
@@ -11662,15 +12206,10 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 if (isOwnPlayerName(name)) return;
                 const key = nickKey(name);
                 if (isPlayerEntityInvisible(name)) {
-                    if (nametagTeams.has(key)) {
-                        removeNametagTeam(key, name, { restore: false });
-                        duelsUnseatedPlayers.add(name);
-                    }
+                    keepHiddenNametagTeam(pending, key, name);
                     return;
                 }
-                // Unlike BedWars, nothing re-teams them when invisibility ends.
-                if (duelsUnseatedPlayers.delete(name)) restorePlayerOriginalTeam(name);
-                const row = overlayPlayerStats.get(nickKey(name));
+                const row = duelsPlayerProfiles.get(name)?.row;
                 if (!row) return;
                 // A 1.8 client renders a nametag as team prefix + name + team
                 // suffix; the team's colour byte is not applied to it. Hypixel
@@ -11700,18 +12239,24 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 // colour out of the 16-character prefix field, or clamping
                 // would cut the colour back off and undo all of this.
                 const duelsPrefixBudget = Math.max(0, MAX_TEAM_FIELD - nameColor.length - 3);
-                const { prefixExtra, suffix } = buildNametagFields(row, {
+                let { prefixExtra, suffix } = buildNametagFields(row, {
                     compactTagName,
                     // See computeNametagFields: a player in the tab list is not
                     // one of Hypixel's name-shaped entities.
                     isLikelyBot: isKnownTabPlayer(name) ? null : isLikelyBot,
-                    audience: { prefixStat: 'wlr', suffixStat: 'kdr' },
+                    audience: { prefixStat: nametagDuelsPrefix, suffixStat: nametagDuelsSuffix },
                     tagDisplayMode: nametagTagDisplayMode,
                     prefixBudget: duelsPrefixBudget
                 });
                 if (!prefixExtra && !suffix) {
                     if (nametagTeams.has(key)) removeNametagTeam(key, name);
                     return;
+                }
+                if (duelsPlayerProfiles.get(name)?.profile?.data?.statsProvider === 'aurora' && !row.isNicked && !row.lookupFailed) {
+                    const label = '\u00a78All';
+                    if (suffix.length + label.length + 1 <= MAX_TEAM_FIELD) suffix = `${suffix} ${label}`;
+                    else if (prefixExtra.length + label.length + 1 <= duelsPrefixBudget) prefixExtra = `${label} ${prefixExtra}`.trimEnd();
+                    else prefixExtra = label;
                 }
                 // No BedWars team letter in duels: the WLR prefix sits directly
                 // before the name, then a reset so its colour cannot bleed into
@@ -11746,8 +12291,6 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 if (restoreOriginalTeams && entry.name) restorePlayerOriginalTeam(entry.name);
             });
             nametagTeams.clear();
-            if (restoreOriginalTeams) duelsUnseatedPlayers.forEach(name => restorePlayerOriginalTeam(name));
-            duelsUnseatedPlayers.clear();
         }
 
         function clearDelayedRosterSync() {
@@ -11850,6 +12393,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         function auditBedwarsTeamAssignments() {
             if (!gameActive || currentGamemode !== 'BEDWARS') return [];
 
+            const previousOwnTeam = clientBedwarsTeamName();
             const corrected = [];
             Array.from(gameRoster).forEach(name => {
                 const info = lobbyPlayers.get(name);
@@ -11878,9 +12422,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
 
             if (corrected.length === 0) return corrected;
 
-            // Repaint only what moved. The nametag sync re-derives each overlay
-            // team name from the corrected Hypixel team, which is what puts the
-            // row back in its own colour's block in the tab list.
+            // A correction to our own team can change every opponent marker.
+            if (!reapplyTabStatsAfterOwnTeamChange(previousOwnTeam)) corrected.forEach(reapplyCachedTabStatsForPlayer);
             corrected.forEach((name, index) => queueTabStatsUpdate(name, index * 75));
             scheduleBedwarsClientTeamSync();
             if (isNametagOverlayActive()) scheduleNametagSync();
@@ -11996,6 +12539,57 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             return ` §7(${entry.realIGN})`;
         }
 
+        function rankFirstRushOpponents(ownTeam) {
+            const opponents = [];
+            for (const name of gameRoster) {
+                if (!isEligibleForCurrentGameRoster(name) || isOwnPlayerName(name)) continue;
+                const team = resolveBedwarsTeamDef(lobbyPlayers.get(name), name)?.name.toLowerCase();
+                if (!team || team === ownTeam) continue;
+                const cached = cachedTabStatsProfileForPlayer(name);
+                const data = cached?.profile?.data;
+                if (!data || (!cached.denickResult?.realName
+                    && isRosterProfileMismatch(cached.profile, lobbyPlayers.get(name)?.uuid))) continue;
+                opponents.push({
+                    team,
+                    stats: hasRealPlayerLookupData(data) ? data.player.stats?.Bedwars : null,
+                    tags: buildOverlayTags(data)
+                });
+            }
+            return strongestFirstRushTeam(opponents);
+        }
+
+        function tabFirstRushTeam() {
+            if ((!tabStatsShowFirstRush && !tabStatsShowRankedFirstRush)
+                || !gameActive || activeSessionGameMetadata?.privateGame) return null;
+            const map = activeSessionGameMetadata?.map;
+            const route = firstRushMaps.get(map);
+            const ownTeam = clientBedwarsTeamName()?.toLowerCase();
+            if (route !== 'none') return tabStatsShowFirstRush ? firstRushTargetTeam(route, ownTeam) : null;
+            if (!tabStatsShowRankedFirstRush || !ownTeam) return null;
+            const key = firstRushMapKey(map);
+            const sessionId = gameSessionId;
+            if (firstRushSelection?.sessionId === sessionId && firstRushSelection.key === key
+                && firstRushSelection.ownTeam === ownTeam) return firstRushSelection.team;
+
+            if (!firstRushSelectionTimer) {
+                // Give the existing opening Tab Stats lookups time to finish.
+                firstRushSelectionTimer = setTimeout(() => {
+                    firstRushSelectionTimer = null;
+                    if (!tabStatsShowRankedFirstRush || !isTabStatsActiveInGame() || currentGamemode !== 'BEDWARS'
+                        || !isCurrentGameSession(sessionId) || activeSessionGameMetadata?.privateGame
+                        || firstRushMapKey(activeSessionGameMetadata?.map) !== key || firstRushMaps.get(map) !== 'none') return;
+                    const team = clientBedwarsTeamName()?.toLowerCase();
+                    if (!team) return;
+                    firstRushSelection = { sessionId, key, ownTeam: team, team: rankFirstRushOpponents(team) };
+                    if (firstRushSelection.team) {
+                        reapplyTabStatsFromCache();
+                        scheduleCurrentMatchSnapshot('first_rush_selection');
+                    }
+                }, 5000);
+            }
+            return null;
+        }
+
         function buildTabStatsDisplay(name, profile, info = {}, mode = currentGamemode, options = {}) {
             const data = profile?.data;
             const denickResult = options.denickResult || getAutoDenickResult(name);
@@ -12017,14 +12611,26 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const autoDenickSuffix = friendAlias
                 ? friendAliasSuffix(friendAlias)
                 : denickSuffix(name);
+            const isOpponent = visualBedwarsTeam && isOpposingBedwarsPlayer(name, visualBedwarsTeam.name);
+            // The mode line can disappear at game start. The match metadata
+            // carries the mode forward from the waiting room.
+            const teamwiperMarker = isOpponent && bedwarsTeamwipes.has(name)
+                && activeSessionGameMetadata?.variant !== 'Doubles'
+                && requeueCommandForScoreboard(getCurrentScoreboardText()).label !== 'Doubles'
+                ? ' §6[TEAMWIPER]' : '';
+            const firstRushTarget = isOpponent && tabFirstRushTeam() === visualBedwarsTeam.name.toLowerCase();
+            const firstRushMarker = firstRushTarget ? ' ' + FIRST_RUSH_MARKER : '';
+            const resolvedNickMarker = firstRushTarget && (denickResult?.realName || isDetectedNickedPlayer(name))
+                ? ' ' + formatNametagNick() : '';
             const fields = tabStatsFieldsForMode(mode);
             // Same rule as the overlay row (see isKnownNickedPlayer): once a
             // player is a confirmed nick they stay [NICK] through every later
             // lookup failure, and only real player data takes the marker away.
             const knownNicked = isKnownNickedPlayer(name, data, denickResult);
             if (knownNicked || !data) {
+                const nickIdentity = namePart + (teamwiperMarker ? '' : firstRushMarker)
+                    + autoDenickSuffix + ' ' + formatNametagNick() + teamwiperMarker;
                 if (mode === 'BEDWARS') {
-                    const nickIdentity = `${namePart}${autoDenickSuffix} ${formatNametagNick()}`;
                     const nickColumns = buildNickedBedwarsTabColumns(
                         fields,
                         formatBedwarsPrestige(0),
@@ -12033,18 +12639,21 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     if (nickColumns.length) return nickColumns.map(column => column.text).join(' §8| ');
                 }
                 return mode === 'BEDWARS'
-                    ? `${namePart}${autoDenickSuffix} ${formatNametagNick()}`
+                    ? nickIdentity
                     : `${formatNametagNick()} ${namePart}${autoDenickSuffix}`;
             }
             if (data.lookupFailed) {
-                return mode === 'BEDWARS' ? `${namePart} \u00a76[FAIL]` : `\u00a76[FAIL] ${namePart}`;
+                return mode === 'BEDWARS' ? namePart + (teamwiperMarker ? '' : firstRushMarker)
+                    + resolvedNickMarker + ' §6[FAIL]' + teamwiperMarker : `\u00a76[FAIL] ${namePart}`;
             }
 
             const p = data.player || {};
-            const tagText = formatTabTags(buildOverlayTags(data));
+            const tagText = formatTabTags(buildOverlayTags(data), tabStatsTagDisplayMode);
             const tags = tagText ? [tagText] : [];
             notifyUrchinOutageOnce(data.urchin);
-            if (isUrchinRequestFailed(data.urchin)) tags.push(`§6[U:${shortUrchinStatusLabel(data.urchin)}]`);
+            if (String(keys.urchin || '').trim() && data.urchin?.requestStatus !== 'missing_key' && isUrchinRequestFailed(data.urchin)) {
+                tags.push(`§6[U:${shortUrchinStatusLabel(data.urchin)}]`);
+            }
 
             const bw = p.stats?.Bedwars || {};
             const sw = p.stats?.SkyWars || {};
@@ -12054,11 +12663,14 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const kills = Number(isSkyWars ? sw.kills : bw.kills_bedwars) || 0;
             const deaths = Number(isSkyWars ? sw.deaths : bw.deaths_bedwars) || 0;
             const finals = Number(bw.final_kills_bedwars) || 0;
-            const finalDeaths = Number(bw.final_deaths_bedwars) || 0;
-            const fkdr = finals / Math.max(finalDeaths, 1);
-            const kdr = kills / Math.max(deaths, 1);
-            const wlr = wins / Math.max(losses, 1);
-            const winstreak = Number(isSkyWars ? sw.winstreak : bw.winstreak) || 0;
+            const summary = !isSkyWars && data.bedwarsSummary;
+            const fkdr = summary ? summary.fkdr : bedwarsFkdr(bw);
+            const kdr = summary ? summary.kdr : kills / Math.max(deaths, 1);
+            const wlr = summary ? summary.wlr : wins / Math.max(losses, 1);
+            const rawWinstreak = summary ? summary.ws : isSkyWars ? sw.winstreak : bw.winstreak;
+            const reportedWinstreak = optionalNumber(rawWinstreak);
+            const winstreak = data.statsProvider && (reportedWinstreak === null || reportedWinstreak < 0)
+                ? null : reportedWinstreak ?? 0;
             const ping = resolveTabPing(data.ping);
             // Prestige/level belongs to the identity column only for the exact
             // leading pair `name -> stars`. Any other layout intentionally
@@ -12066,11 +12678,18 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const starsAttachedToName = fields[0] === 'name' && fields[1] === 'stars';
             const starText = isSkyWars
                 ? formatSkyWarsLevel(sw, p)
-                : formatBedwarsPrestige(p.achievements?.bedwars_level || 0);
-            const identityText = `${namePart}${autoDenickSuffix}${starsAttachedToName && starText ? ` ${starText}` : ''}`;
+                : summary && !Number.isFinite(summary.stars) ? '' : formatBedwarsPrestige(p.achievements?.bedwars_level || 0);
+            const freshMarker = isOpponent && isFreshBedwarsAccount(data) ? ` ${FRESH_ACCOUNT_MARKER}` : '';
+            const hasVisibleTags = showTagsInTabStats && fields.includes('tags') && tags.length > 0;
+            const rankedRush = firstRushTarget && firstRushMaps.get(activeSessionGameMetadata?.map) === 'none';
+            const showFirstRush = !teamwiperMarker && (rankedRush || (!freshMarker && !hasVisibleTags));
+            const identityText = namePart + (showFirstRush ? firstRushMarker : '')
+                + autoDenickSuffix + resolvedNickMarker + freshMarker + teamwiperMarker
+                + (starsAttachedToName && starText ? ' ' + starText : '');
             const supplementalKey = nickKey(name);
             const sessionStats = tabStatsSessionStats.get(supplementalKey) || {};
             const guildTag = String(tabStatsGuildTags.get(supplementalKey) || '').trim();
+            const tabStatsLabelStyle = tabStatsLabelStyles[mode];
             const labelFor = (field, compact, full) => tabStatsLabelStyle === 'value' ? '' : `${tabStatsLabelStyle === 'full' ? full : compact}: `;
             const statPart = (field, compact, full, value, color) => `§f${labelFor(field, compact, full)}${color}${value}`;
             const periodFkdrPart = (field, period, compact, full) => {
@@ -12081,15 +12700,16 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 if (field === 'name') return padTabIdentity(name, identityText);
                 if (field === 'stars') return starsAttachedToName ? '' : starText;
                 if (field === 'tags') return showTagsInTabStats && tags.length ? tags.join('§8|') : '';
-                if (field === 'fkdr') return tabStatsShowKillRatio ? statPart(field, 'F', 'FKDR', fkdr.toFixed(2), getFkdrColor(fkdr)) : '';
+                if (field === 'fkdr') return tabStatsShowKillRatio && Number.isFinite(fkdr) ? statPart(field, 'F', 'FKDR', fkdr.toFixed(2), getFkdrColor(fkdr)) : '';
                 if (field === 'dailyfkdr') return periodFkdrPart(field, 'daily', 'D.F', 'DAILY FKDR');
                 if (field === 'weeklyfkdr') return periodFkdrPart(field, 'weekly', 'W.F', 'WEEKLY FKDR');
                 if (field === 'monthlyfkdr') return periodFkdrPart(field, 'monthly', 'M.F', 'MONTHLY FKDR');
-                if (field === 'kdr') return tabStatsShowKillRatio ? statPart(field, 'K', 'KDR', kdr.toFixed(2), getKdrColor(kdr)) : '';
-                if (field === 'wlr') return tabStatsShowWinRatio ? statPart(field, 'W', 'WLR', wlr.toFixed(2), getWlrColor(wlr)) : '';
-                if (field === 'finals') return statPart(field, 'FK', 'FINALS', String(finals), '§b');
-                if (field === 'wins') return statPart(field, 'WIN', 'WINS', String(wins), '§a');
-                if (field === 'ws') return statPart(field, 'WS', 'WS', String(winstreak), getWsColor(winstreak));
+                if (field === 'kdr') return tabStatsShowKillRatio && data.statsProvider !== 'mcstats' && Number.isFinite(kdr) ? statPart(field, 'K', 'KDR', kdr.toFixed(2), getKdrColor(kdr)) : '';
+                if (field === 'wlr') return tabStatsShowWinRatio && Number.isFinite(wlr) ? statPart(field, 'W', 'WLR', wlr.toFixed(2), getWlrColor(wlr)) : '';
+                if (field === 'finals') return summary ? '' : statPart(field, 'FK', 'FINALS', String(finals), '§b');
+                if (field === 'wins') return summary ? '' : statPart(field, 'WIN', 'WINS', String(wins), '§a');
+                if (field === 'ws') return (isSkyWars && data.statsProvider === 'aurora') || winstreak === null || (!isSkyWars && winstreak <= 0)
+                    ? '' : statPart(field, 'WS', 'WS', String(winstreak), getWsColor(winstreak));
                 if (field === 'guild') return guildTag ? `§6[${guildTag.slice(0, 10)}]` : '';
                 if (field === 'ping') return ping !== null ? statPart(field, 'P', 'PING', `${Math.round(ping)}ms`, '§7') : '';
                 return '';
@@ -12141,6 +12761,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             };
             const profile = await getStatsProfileForRosterPlayer(name, {
                 denickResult: knownDenickResult,
+                allowKhadow: mode === 'BEDWARS',
                 lookup: { apiPriority: 'game', onPrimaryProfile: renderReadyProfile }
             });
             if (!isStillCurrent()) return;
@@ -12154,11 +12775,15 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (denickResult?.realName) {
                 const cached = getCachedPlayerProfile(globalCache, denickResult.realName, denickResult.realUuid);
                 renderReadyProfile(cached?.data ? { data: cached.data, fromCache: true } : profile);
-                const realProfile = await getPlayerData(denickResult.realName, {
+                const lookup = {
                     realUuid: denickResult.realUuid,
                     includeErrors: true, apiPriority: 'game', onPrimaryProfile: renderReadyProfile
-                });
-                if (realProfile?.data?.player && !realProfile.error) {
+                };
+                const realProfile = mode === 'BEDWARS'
+                    ? await getBedwarsDisplayProfile(denickResult.realName, lookup)
+                    : await getPlayerData(denickResult.realName, lookup);
+                if (!isStillCurrent()) return;
+                if (realProfile?.data?.player && !realProfile.error && !realProfile.data.lookupFailed && !realProfile.data.isNicked) {
                     displayProfile = realProfile;
                     rememberPlayerActiveCosmetics(name, realProfile.data, 'denick_tabstats');
                     rememberPlayerActiveCosmetics(denickResult.realName, realProfile.data, 'denick_tabstats');
@@ -12253,6 +12878,10 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         }
 
         function refreshTabStatsImmediately() {
+            if (isTabStatsActiveDuels()) {
+                scheduleDuelsStatsRefresh();
+                return;
+            }
             reapplyTabStatsFromCache();
             refreshTabStatsForRoster();
             refreshBedwarsGeneratorFooter();
@@ -12329,6 +12958,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         }
 
         function clearAllTabStatsDisplays({ restoreOriginalTeams = false } = {}) {
+            clearTimeout(firstRushSelectionTimer);
+            firstRushSelectionTimer = null;
             tabStatsTimers.forEach(entry => clearTimeout(entry.timer));
             tabStatsTimers.clear();
             tabStatsGuildTags.clear();
@@ -12358,6 +12989,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (previous?.realUuid !== next?.realUuid || previous?.realName !== next?.realName) {
                 tabStatsProfileCache.delete(name);
                 overlayPlayerStats.delete(nickKey(name));
+                if (duelsPlayerProfiles.delete(name)) clearTabStatsDisplay(name);
             }
             if (reason === 'identity' && next && (previous?.realName === next.realName
                 || (previous?.realUuid && previous.realUuid === next.realUuid))) {
@@ -12376,11 +13008,107 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (reason === 'identity' && next?.realUuid) refreshPartyReviewAfterSharedNickname();
             denickDisplayNames.refreshSavedMappings();
             refreshScoreboardTeamDisplay();
-            if (isTabStatsActiveInGame()) refreshTabStatsImmediately();
+            if (isTabStatsActiveInGame() || isTabStatsActiveDuels()) refreshTabStatsImmediately();
             if (isNametagOverlayActive() || isNametagOverlayActiveDuels()) applyNametagConfigChange();
             queueOverlayStatsUpdate(name, 0);
             saveCurrentMatchSnapshot('saved_denick_changed');
         });
+
+        let keyRejectionAnnounced = false;
+        activeUser.onHypixelKeyResult = accepted => {
+            if (!gameActive && !duelsState.active) return;
+            if (!accepted && !keyRejectionAnnounced) {
+                keyRejectionAnnounced = true;
+                sendChat(client, '\u00a76Fury \u00a78\u00bb \u00a7eHypixel rejected your API key. Update it in Fury \u2192 API Keys to reload player stats.');
+            } else if (accepted && awaitingKeyRecovery) {
+                awaitingKeyRecovery = false;
+                sendChat(client, '\u00a76Fury \u00a78\u00bb \u00a7aKey working. Refreshing player stats.');
+            }
+        };
+
+        let manualProviderRefreshSignal;
+        activeUser.refreshManualStatsAfterProviderChange = async () => {
+            const signal = statsLookupRetryController.signal;
+            if (manualProviderRefreshSignal === signal || state.apiKillSwitchEnabled
+                || (statsProvider === 'hypixel' && !hasHypixelApiKeyConfigured())) return;
+            const pending = Array.from(manualOverlayPlayers).filter(([, row]) => row.updatedAt === 0).slice(0, 48);
+            if (!pending.length) return;
+            manualProviderRefreshSignal = signal;
+            try {
+                for (const [key, row] of pending) {
+                    if (signal.aborted || !isOverlayUiActive()) break;
+                    if (manualOverlayPlayers.get(key) !== row) continue;
+                    const refreshed = await getOverlayPlayerData(row.name, row.mode, row.source, { preferCache: true }).catch(() => null);
+                    if (refreshed && !signal.aborted && manualOverlayPlayers.get(key) === row) {
+                        manualOverlayPlayers.set(key, { ...row, ...refreshed, manual: true, source: row.source, rowSource: row.rowSource });
+                    }
+                }
+            } finally {
+                if (manualProviderRefreshSignal === signal) manualProviderRefreshSignal = null;
+            }
+        };
+
+        activeUser.onHypixelKeyChanged = ({ providerChanged = false } = {}) => {
+            renewStatsLookupRecovery();
+            tabStatsSupplementalGeneration++;
+            keyRejectionAnnounced = false;
+            if (providerChanged) {
+                clearPendingAutoScan();
+                clearOverlayStatsTimers();
+                clearAllTabStatsDisplays({ restoreOriginalTeams: gameActive && currentGamemode === 'BEDWARS' });
+                clearNametagTeams({ restoreOriginalTeams: duelsState.active || (gameActive && currentGamemode === 'BEDWARS') });
+                overlayPlayerStats.clear();
+                tabStatsProfileCache.clear();
+                duelsPlayerProfiles.clear();
+                pregameChatPlayerProfiles.clear();
+                pregameChatLookupPromises.clear();
+                pregameChatLookupsInFlight.clear();
+                autoDodger.cancel('stats source changed', { announce: false });
+                for (const [key, row] of manualOverlayPlayers) {
+                    manualOverlayPlayers.set(key, { ...row, stats: {}, updatedAt: 0, networkLevel: 0, ping: -1, avgPing: -1 });
+                }
+                if (isOverlayUiActive()) void activeUser.refreshManualStatsAfterProviderChange();
+            }
+            if (providerChanged || scanInProgress || state.lastScanResults?.incomplete) {
+                scanInvalidatedByKeyInSession = gameSessionId;
+                state.lastScanResults = null;
+            }
+            scanInProgress = false;
+            scanInProgressPromise = null;
+            if ((statsProvider === 'hypixel' && !hasHypixelApiKeyConfigured()) || state.apiKillSwitchEnabled || connectionTimersCleared) return;
+
+            const mode = duelsState.active ? 'DUELS' : currentGamemode;
+            const needsOverlay = name => {
+                const row = overlayPlayerStats.get(nickKey(name));
+                return !row || row.mode !== mode || row.lookupFailed;
+            };
+            if (duelsState.active) {
+                if ((isTabStatsActiveDuels() || isNametagOverlayActiveDuels()) && duelsNametagRosterNames().some(needsOverlay)) {
+                    awaitingKeyRecovery = !providerChanged;
+                    scheduleDuelsStatsRefresh();
+                }
+                return;
+            }
+            if (!gameActive || !isSupportedTabStatsMode(mode)) return;
+            seedGameRoster();
+            const tabActive = isTabStatsActiveInGame();
+            const nametagsActive = !tabActive && isNametagOverlayActive() && anyNametagAudienceEnabled();
+            if (nametagsActive) refreshNametagRosterStats(needsOverlay);
+            Array.from(gameRoster).slice(0, 40).forEach((name, index) => {
+                if (!isEligibleForCurrentGameRoster(name) || isDenickAliasDuplicate(name)) return;
+                const tab = tabStatsProfileCache.get(name);
+                const missingTab = tabActive && index < 32 && (!tabStatsAppliedNames.has(name)
+                    || tab?.mode !== mode || !tab?.profile?.data || tab.profile.data.lookupFailed || tab.retryLookup);
+                if (!missingTab && !needsOverlay(name)) return;
+                const key = nickKey(name);
+                if (!tabStatsGuildTags.get(key)) tabStatsGuildTags.delete(key);
+                if (!nametagGuildTags.get(key)) nametagGuildTags.delete(key);
+                awaitingKeyRecovery = !providerChanged;
+                const delay = index * HYPIXEL_API_GAME_MIN_SPACING_MS;
+                if (tabActive && index < 32) queueTabStatsUpdate(name, delay);
+                else if (!nametagsActive || index >= 32) queueOverlayStatsUpdate(name, delay);
+            });
+        };
 
         applyLiveFeatureSettings = () => {
             autoDodger.revalidate();
@@ -12405,7 +13133,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             denickDisplayNames.refreshSkinReplacement();
             refreshScoreboardTeamDisplay();
 
-            if (isTabStatsActiveInGame()) {
+            if (isTabStatsActiveInGame() || isTabStatsActiveDuels()) {
                 refreshTabStatsImmediately();
                 syncBedwarsClientTeams();
             }
@@ -12421,7 +13149,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (!state.sessionTrackingEnabled || !state.gameRecapEnabled) recapDelivery.clear();
             enderDustReminder.refreshSettings();
 
-            if (isScanActiveInGame() && !hasCurrentGameScanSnapshot()) {
+            if (isScanActiveInGame() && !hasCurrentGameScanSnapshot() && scanInvalidatedByKeyInSession !== gameSessionId) {
                 scheduleAutoScan(250);
             }
         };
@@ -12550,6 +13278,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             }
         });
 
+        let clientDimension = null;
         hypixelClient.on('packet', (data, meta) => {
             if (proxyStopping) return;
             quickBuyTrace.observe('server', meta.name, data);
@@ -12564,6 +13293,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (meta.state !== mc.states.PLAY || client.state !== mc.states.PLAY) return;
             if (meta.name === 'tab_complete') data = chatTabCompletion.serverResponse(data);
             if (meta.name === 'login' || meta.name === 'respawn') {
+                if (clientDimension !== data.dimension) denickDisplayNames.releaseEntityNames();
+                clientDimension = data.dimension;
                 lobbySpam.resetWorld();
                 // New world: entity ids restart, so strikes must not carry
                 // over (e.g. from one replay into the next).
@@ -12686,6 +13417,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             // delivery latency; cheap no-op while off or outside BedWars/SkyWars.
             scaffoldDetector.observePacket(data, meta);
             const entityObservation = observePlayerEntityPacket(data, meta);
+            if (entityObservation?.type === 'entity_destroy') {
+                denickDisplayNames.releaseEntityNames(entityObservation.entityIds);
+            } else if (entityObservation?.type === 'named_entity_spawn') {
+                denickDisplayNames.releaseEntityNames([entityObservation.entityId]);
+            }
             if ((isNametagOverlayActive() || isNametagOverlayActiveDuels())
                 && (entityObservation?.type === 'named_entity_spawn'
                     || entityObservation?.invisibleChanged === true)) {
@@ -12753,6 +13489,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                                 }
                             }
                         });
+                        scheduleDuelsStatsRefresh();
                         scheduleCurrentMatchSnapshot('player_info_add');
                         pruneStalePlayers();
                     }
@@ -12774,6 +13511,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                             // name. Restore completed stats in this packet
                             // turn, while the normal queue refreshes them.
                             reapplyCachedTabStatsForPlayer(name);
+                            const duelEntry = duelsPlayerProfiles.get(name);
+                            if (duelEntry) renderDuelsPlayerStats(name, duelEntry, { restoreTab: true });
                             queueTabStatsUpdate(name, index * 175);
                             queueOverlayStatsUpdate(name, index * 220);
                         });
@@ -12790,6 +13529,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                                 source: 'player_info_ping'
                             });
                             retryTabStatsFromLatency(name, index * 100);
+                            const retryAt = duelsPlayerProfiles.get(name)?.retryAt;
+                            if (retryAt && retryAt <= Date.now()) scheduleDuelsStatsRefresh();
                             queueOverlayStatsUpdate(name, index * 140);
                         });
                     }
@@ -12809,6 +13550,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                                     overlayStatsTimers.delete(name);
                                 }
                                 tabStatsAppliedNames.delete(name);
+                                if (duelsPlayerProfiles.delete(name)) {
+                                    overlayPlayerStats.delete(nickKey(name));
+                                    scheduleNametagSync();
+                                    scheduleDuelsStatsRefresh();
+                                }
                                 tabStatsProfileCache.delete(name);
                                 tabLatencyRetriedAt.delete(name);
                                 tabStatsGuildTags.delete(nickKey(name));
@@ -12833,6 +13579,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 if (modeId === 0 || modeId === 2) notePartyCoordinationServerId(`${prefix || ''}${suffix || ''}`);
                 // updateRawScoreboardTeam drops the raw team on a delete, so
                 // read its membership before that happens.
+                const bedwarsTabActive = currentGamemode === 'BEDWARS' && isTabStatsActiveInGame();
+                const previousOwnTeam = bedwarsTabActive ? clientBedwarsTeamName() : null;
                 const deletedTeamMembers = modeId === 1 ? rawScoreboardTeamMembers(team) : [];
                 updateRawScoreboardTeam(data, modeId);
                 updateDefaultTabTeamSnapshot(data, modeId);
@@ -12874,10 +13622,19 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 }
 
                 updateDetectedStateFromScoreboard();
+                if (isTabStatsActiveDuels() && duelsPlayerProfiles.size) {
+                    const members = modeId === 1 ? deletedTeamMembers
+                        : modeId === 2 ? rawScoreboardTeamMembers(team) : (players || []);
+                    for (const name of members) {
+                        const entry = duelsPlayerProfiles.get(name);
+                        if (entry) renderDuelsPlayerStats(name, entry);
+                    }
+                }
                 if (gameActive && currentGamemode === 'BEDWARS') {
                     if (!delayedRosterSyncTimer) {
                         seedGameRoster();
                     }
+                    if (bedwarsTabActive) reapplyTabStatsAfterOwnTeamChange(previousOwnTeam);
                     scheduleDelayedRosterSync();
                     scheduleBedwarsTeamAudit();
                     // Hypixel may re-group a player into their original team,
@@ -13040,8 +13797,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                             const opps = parseOpponentsFromLabeledLine(text);
                             if (opps.length > 0) {
                                 duelsState.opponents = opps;
-                                scheduleDuelsAutoScan(2500);
                                 nicknameDuelsSession = duelsState.sessionId;
+                                scheduleDuelsAutoScan();
                                 queuePartyCoordinationUpdate();
                                 nicknameSharing.request();
                                 startObservedDuel(text);
@@ -13118,11 +13875,16 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             partyArrivalPreview.stop();
             partyArrivalTracker.stop();
             clearPendingAutoScan();
+            if (duelsAutoScanTimer) clearTimeout(duelsAutoScanTimer);
+            if (duelsStatsRefreshTimer) clearTimeout(duelsStatsRefreshTimer);
+            duelsPlayerProfiles.clear();
             clearDelayedRosterSync();
             clearBedwarsTeamAudit();
             if (matchSnapshotTimer) clearTimeout(matchSnapshotTimer);
             matchSnapshotTimer = null;
             pendingMatchSnapshotReason = '';
+            clearTimeout(firstRushSelectionTimer);
+            firstRushSelectionTimer = null;
             clearOverlayStatsTimers();
             tabStatsTimers.forEach(entry => clearTimeout(entry.timer));
             tabStatsTimers.clear();
@@ -13141,6 +13903,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         function flushConnectionPersistence(reason) {
             if (connectionPersistenceFlushed) return;
             connectionPersistenceFlushed = true;
+            const usageWrite = providerRequestUsage?.close();
+            if (usageWrite) connectionDrains.track(usageWrite);
             if (gameActive && activeSessionGameMetadata) {
                 activeSessionGameMetadata.disconnected = true;
                 appendSessionGameEvent({
@@ -13263,7 +14027,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (layoutPreview.isActive()) { client.write('tab_complete', { matches: [] }); return; }
             const matches = proxyTabMatches(packet.text);
             if (matches) {
-                client.write('tab_complete', { matches });
+                const shortcuts = dailyRewards.completeShortcuts(packet.text);
+                client.write('tab_complete', { matches: shortcuts.length ? [...shortcuts, ...matches] : matches });
                 return;
             }
             chatTabCompletion.forwardedRequest(packet);
@@ -13283,6 +14048,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             watchdogReport.observeCommand(msg);
             quickMathsSession.observeCommand(msg);
             partyTracker.observeOwnCommand(msg);
+            if (dailyRewards.claimShortcut(msg)) return;
             if (/^\/dailyreward(?:\s|$)/i.test(msg)) {
                 dailyRewards.command(msg.trim().split(/\s+/).slice(1).map((part, index) => index === 0 ? part.toLowerCase() : part));
                 return;
@@ -13338,6 +14104,10 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             
             const args = msg.split(' ');
             const cmd = args[0].toLowerCase();
+            if (cmd === '/firstrush') {
+                await handleFirstRushCommand(msg.trim().split(/\s+/).slice(1));
+                return;
+            }
             if (cmd === '/tagdetails') {
                 const target = args[1] || client.username;
                 if (!isValidPlayerName(target)) return sendChat(client, '§cUsage: /tagdetails <player>');
@@ -13356,11 +14126,14 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             }
             else if (cmd === '/duels') {
                 const target = args[1] || client.username;
+                const requestedMode = args.slice(2).join('_') || 'overall';
+                const overall = findDuelsModeDef(requestedMode, {}).id === 'overall';
                 await runStatsLookupCommand(client, cmd, target, (profile) => {
+                    if (profile.data.statsProvider === 'aurora') return renderAuroraOverall(client, profile.data, 'Duels');
                     const duels = profile.data.player?.stats?.Duels || {};
-                    const mode = findDuelsModeDef(args.slice(2).join('_') || 'overall', duels);
+                    const mode = findDuelsModeDef(requestedMode, duels);
                     renderDuelsStats(client, profile.data, mode, { isCached: profile.fromCache });
-                });
+                }, { requireHypixel: !overall });
             }
             else if (cmd === '/daily' || cmd === '/weekly' || cmd === '/monthly' || cmd === '/yearly') {
                 await handlePeriodShortcutCommand(client, args, cmd.slice(1));
@@ -13435,7 +14208,10 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 await runStatsLookupCommand(client, cmd, target, async (profile) => {
                     const guild = await getHypixelGuildRaw(profile.data.player?.uuid);
                     renderGeneralStats(client, profile.data, guild, { isCached: profile.fromCache });
-                });
+                }, { requireHypixel: hasUsableHypixelStatsKey() });
+            }
+            else if (['/history', '/name', '/nh'].includes(cmd)) {
+                await handleNameHistory(client, args, sendChat);
             }
             else if (cmd === '/ping') {
                 await handlePingCommand(client, args);
@@ -13452,8 +14228,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 if (!target) return sendChat(client, "§cUsage: /urchin <player>");
                 
                 sendChat(client, `§b[Urchin] §7Fetching reports for §f${target}§7...`);
-                const uuid = await resolveUuid(target);
-                if (!uuid) return sendChat(client, "§cInvalid player name.");
+                const uuid = await resolveUuid(target, client);
+                if (!uuid) return;
 
                 const tags = await fetchUrchinFull(target, uuid);
                 if (tags.error) return sendChat(client, `§c${tags.error}`);
@@ -13475,14 +14251,23 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 const target = args[1] || client.username;
                 const mode = findModeDef('SKYWARS', args.slice(2).join('_') || 'overall');
                 await runStatsLookupCommand(client, cmd, target, (profile) => {
+                    if (profile.data.statsProvider === 'aurora') return renderAuroraOverall(client, profile.data, 'SkyWars');
                     rememberPlayerActiveCosmetics(target, profile.data, 'sw_command');
                     renderSkyWarsDashboard(client, profile.data, profile.fromCache, mode);
-                });
+                }, { requireHypixel: mode.id !== 'overall' });
             }
             else if (cmd === '/scan') {
                 if (inReplayViewer) await runReplayScan();
-                else if (duelsState.active) await runDuelsScan();
-                else await runScanForCurrentGame();
+                else {
+                    const wasDuels = duelsState.active;
+                    const sessionId = wasDuels ? duelsState.sessionId : gameSessionId;
+                    const startedOnHypixel = statsProvider === 'hypixel';
+                    const run = wasDuels ? runDuelsScan : runScanForCurrentGame;
+                    if (!await run() && startedOnHypixel && statsProvider === 'aurora'
+                        && (wasDuels ? duelsState.active && duelsState.sessionId === sessionId : gameSessionId === sessionId && isScanActiveInGame())) {
+                        await run();
+                    }
+                }
             }
             else if (cmd === '/anticheat' || cmd === '/scafdetect' || cmd === '/scaffolddetect') {
                 const sub = (args[1] || '').toLowerCase();
@@ -13637,11 +14422,11 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                         sendChat(client, '§b§lShare §8» §7Usage: §f/share auto on|off');
                     }
                 } else if (sub === 'summary') {
-                    if (arg2 === 'on' || arg2 === 'off') {
-                        shareTagsBroadcaster.setTeamSummary(arg2 === 'on');
+                    if (arg2 === 'on' || arg2 === 'off' || arg2 === 'auto') {
+                        shareTagsBroadcaster.setTeamSummary(arg2 === 'auto' ? 'auto' : arg2 === 'on');
                         renderShareController();
                     } else {
-                        sendChat(client, '§b§lShare §8» §7Usage: §f/share summary on|off');
+                        sendChat(client, '§b§lShare §8» §7Usage: §f/share summary on|off|auto');
                     }
                 } else if (sub === 'monthly') {
                     if (arg2 === 'on' || arg2 === 'off') {
@@ -13697,7 +14482,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     const previewPrefix = previewSettings.destination === 'all'
                         ? `${previewDisplayName}§f: `
                         : `§9Party §f> ${previewDisplayName}§f: `;
-                    sendChat(client, `§b§lShare Preview §8» §7Sample lines in the §f${previewSettings.teamSummary ? 'team summary' : previewSettings.fancy ? 'fancy' : 'plain'}§7 style (your party still sees plain text).`);
+                    sendChat(client, `§b§lShare Preview §8» §7Sample lines in the §f${previewSettings.autoMethod ? 'Auto' : previewSettings.teamSummary ? 'team summary' : previewSettings.fancy ? 'fancy' : 'plain'}§7 style (your party still sees plain text).`);
                     if (!previewSettings.colorLocal) {
                         sendChat(client, '§b§lShare Preview §8» §eLocal color is OFF — enable it with §f/share color on§e to see this coloring in real games.');
                     }
@@ -13750,17 +14535,24 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                         sendChat(client, '§b§lShare §8» §7Usage: §f/share [tag|tags|nick|nicks|threat|threats|all] §7or §f/share auto on|off');
                         return;
                     }
+                    const shareSessionId = gameSessionId;
+                    const shareSignal = statsLookupRetryController.signal;
+                    const shareOptions = {
+                        source: 'manual',
+                        includeSet: [includeName],
+                        isStillActive: () => !shareSignal.aborted && shareSessionId === gameSessionId && isScanActiveInGame()
+                    };
                     if (scanInProgress && scanInProgressPromise) {
                         sendChat(client, '§b§lShare §8» §7Waiting for the current scan to finish.');
-                        await runScanForCurrentGame({ silentNoRoster: true, waitForInProgress: true });
-                        await shareTagsBroadcaster.broadcast(client, { source: 'manual', includeSet: [includeName] });
+                        if (!await runScanForCurrentGame({ silentNoRoster: true, waitForInProgress: true })) return;
+                        await shareTagsBroadcaster.broadcast(client, shareOptions);
                     } else if (!hasCurrentGameScanSnapshot()) {
-                        // No scan yet: run one that live-streams this share as
-                        // players/teams resolve instead of waiting for the whole scan.
-                        sendChat(client, '§b§lShare §8» §eNo scan for this game — streaming as players resolve.');
-                        await runScanForCurrentGame({ silentNoRoster: true, share: { source: 'manual', includeSet: [includeName] } });
+                        sendChat(client, state.shareTagsAutoMethod
+                            ? '§b§lShare §8» §eScanning first so Auto can fit the results into four messages.'
+                            : '§b§lShare §8» §eNo scan for this game — streaming as players resolve.');
+                        await runScanForCurrentGame({ silentNoRoster: true, share: shareOptions });
                     } else {
-                        await shareTagsBroadcaster.broadcast(client, { source: 'manual', includeSet: [includeName] });
+                        await shareTagsBroadcaster.broadcast(client, shareOptions);
                     }
                 }
             }
@@ -14253,6 +15045,7 @@ const {
     parseOpponentsFromLabeledLine,
     extractDuelsInfoFromScoreboard,
     isDuelsScoreboard,
+    isDuelsLobbyScoreboard,
     bedwarsDuelsIntroMode
 } = require('./src/net/session/duelsMatch.js');
 const { createAutoDodger } = require('./src/dodge/autoDodge.js');
@@ -14323,8 +15116,9 @@ const {
     auroraPingDeduper
 });
 
-const { getPlayerData, observePendingPlayerProfile, cancelPendingRetries: cancelPendingStatsRetries, resolveSavedIdentity } = createStatsFetch({
+const { getPlayerData, setStatsProvider, observePendingPlayerProfile, cancelPendingRetries: cancelPendingStatsRetries, resolveSavedIdentity, resolveAccountUuid } = createStatsFetch({
     globalCache,
+    statsProvider,
     cacheDuration: CACHE_DURATION,
     getHypixelKey: () => keys.hypixel,
     hasHypixelApiKeyConfigured,
@@ -14337,6 +15131,12 @@ const { getPlayerData, observePendingPlayerProfile, cancelPendingRetries: cancel
     notifyUrchinOutageOnce: (urchin) => notifyUrchinOutageOnce(urchin),
     classifyPlayerLookupError: (e, stage) => classifyPlayerLookupError(e, stage),
     playerLookupDeduper,
+    onHypixelKeyResult: accepted => {
+        hypixelKeyNeedsValidation = !accepted;
+        if (!refreshStatsProvider() && statsProvider === 'hypixel') {
+            activeUser?.onHypixelKeyResult?.(accepted);
+        }
+    },
     getRetrySignal: () => activeUser?.getStatsLookupRetrySignal?.(),
     captureRetryGuard: () => {
         const owner = activeUser;
@@ -14376,11 +15176,13 @@ denickIdentityMigration.resume();
 // wired above so the once-per-session flag and chat side-effects stay
 // owned by the host.
 
-async function resolveUuid(name) {
+async function resolveUuid(name, client) {
     try {
-        const res = await axios.get(`https://api.mojang.com/users/profiles/minecraft/${name}`, { timeout: 3000 });
-        return res.data.id;
+        return await resolveAccountUuid(name);
     } catch (e) {
+        if (e?.code !== 'STATS_LOOKUP_CANCELLED') {
+            sendPlayerLookupError(client, name, classifyPlayerLookupError(e, 'mojang'));
+        }
         return null;
     }
 }
@@ -14514,9 +15316,8 @@ async function handleAddTagCommand(client, args) {
     }
 
     sendChat(client, `§6[AddTag] §7Resolving §f${player}§7...`);
-    const uuid = await resolveUuid(player);
+    const uuid = await resolveUuid(player, client);
     if (!uuid) {
-        sendChat(client, `§6[AddTag] §cCould not resolve a UUID for §f${player}§c. Check the name.`);
         return;
     }
 
@@ -14594,9 +15395,8 @@ async function handleRemoveTagCommand(client, args) {
     const apiTagType = tagType.trim().toLowerCase().replace(/\s+/g, '_');
 
     sendChat(client, `§6[RemoveTag] §7Resolving §f${player}§7...`);
-    const uuid = await resolveUuid(player);
+    const uuid = await resolveUuid(player, client);
     if (!uuid) {
-        sendChat(client, `§6[RemoveTag] §cCould not resolve a UUID for §f${player}§c. Check the name.`);
         return;
     }
 
@@ -14873,9 +15673,8 @@ async function handleTagCommand(client, args) {
     // `/tag <player>` — open (or switch) the builder for that player.
     const player = args[1];
     sendChat(client, `§6[Tag] §7Resolving §f${player}§7...`);
-    const uuid = await resolveUuid(player);
+    const uuid = await resolveUuid(player, client);
     if (!uuid) {
-        sendChat(client, `§6[Tag] §cCould not resolve §f${player}§c.`);
         return;
     }
     state.tagDraft = emptyTagDraft(player, uuid);
@@ -14910,10 +15709,16 @@ const {
     getCosmeticSearchToken: () => COSMETIC_SEARCH_TOKEN,
     denickRange: DENICK_RANGE,
     formatInt,
-    getPlayerData,
+    getPlayerData: (name, options) => getPlayerData(name, { ...options, requireHypixel: !options?.requireAurora }),
+    extractActiveBedwarsCosmetics,
     getRealNameFromSkin,
     isMinecraftUsername,
     appendDenickHistory,
+    removeDenickMatches: async name => {
+        const removed = denickHistory.removeDenickMatches(name);
+        await denickHistory.flush({ strict: true });
+        return removed;
+    },
     parseDenickFilters
 });
 
@@ -15404,7 +16209,9 @@ const {
 ({ performDuelsScan } = createDuelsScanRunner({
     state,
     sendChat,
-    getPlayerDataWithNickDetection,
+    getPlayerDataWithNickDetection: (name, options) => getPlayerDataWithNickDetection(name, {
+        ...options, requireHypixel: statsProvider !== 'aurora' || hasUsableHypixelStatsKey()
+    }),
     getUrchinBatchRaw,
     playerLookupKey,
     collectDuelsStats,
@@ -15512,6 +16319,19 @@ function parseSessionCommandArgs(args, username) {
 
 async function handleSessionCommand(client, args, options = {}) {
     const parsed = parseSessionCommandArgs(args, client.username);
+    if (statsProvider === 'aurora' && parsed.game === 'BEDWARS' && keys.aurora && parsed.period !== 'yearly') {
+        const signal = activeUser?.getStatsLookupRetrySignal?.();
+        const [data, profile] = await Promise.all([
+            fetchAuroraBedwarsSession(axios, { player: parsed.player, period: parsed.period, key: keys.aurora, signal }),
+            getPlayerData(parsed.player).catch(() => null)
+        ]);
+        if (signal?.aborted || statsProvider !== 'aurora') return;
+        if (data.error) return sendChat(client, `§c${data.error}`);
+        const player = profile?.data?.player;
+        renderBedwarsSession(client, player?.displayname || parsed.player, player ? getRankedName(player) : parsed.player,
+            parsed.period, parsed.mode, data, {}, profile?.data || null, { ...options, showPeriodNav: false, showStats: true });
+        return;
+    }
     sendChat(client, `§8[§bSession§8] §7Fetching §f${parsed.player} §7${SESSION_PERIODS[parsed.period].label.toLowerCase()} data and previews...`);
     const periodKeys = options.showPeriodNav === false ? [parsed.period] : Object.keys(SESSION_PERIODS);
     const [periodPairs, profile] = await Promise.all([
@@ -15547,12 +16367,35 @@ function buildPlayerInfoTagComponents(data = {}) {
 
 // renderPlayerInfo + pingRangeText + renderPingDetails live in src/stats/render/general.js.
 
+function renderAuroraOverall(client, data, game) {
+    const stats = data.player.stats?.[game] || {};
+    const count = (label, key, color) => Number.isFinite(stats[key]) ? [label, color + formatInt(stats[key])] : null;
+    const ratio = (label, a, b) => [stats[a], stats[b]].every(Number.isFinite)
+        ? [label, '§f' + formatRatio(ratioValue(stats[a], stats[b]))] : null;
+    const timestamp = new Date(data.statsUpdatedAt ?? NaN);
+    const updated = Number.isFinite(timestamp.getTime())
+        ? `${timestamp.toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'Update time unknown';
+    sendChat(client, `§b§l${game} Overall §8| ${getRankedName(data.player)} §8(Aurora cache)`);
+    sendChat(client, `§8${updated}`);
+    const cells = [
+        ratio('WLR', 'wins', 'losses'), ratio('KDR', 'kills', 'deaths'),
+        count('Wins', 'wins', '§a'), count('Losses', 'losses', '§c'),
+        count('Kills', 'kills', '§a'), count('Deaths', 'deaths', '§c'),
+        count('Winstreak', game === 'Duels' ? 'current_winstreak' : 'winstreak', '§f')
+    ].filter(Boolean);
+    if (!cells.length) sendChat(client, '§7Aurora has no cached stats for this game.');
+    for (let i = 0; i < cells.length; i += 2) sendChat(client, statPair(cells[i], cells[i + 1]));
+}
+
 async function handlePingCommand(client, args) {
     const target = args[1] || client.username;
+    if (statsProvider === 'aurora') {
+        return runStatsLookupCommand(client, '/ping', target, profile => renderPingDetails(client, target, profile.data.ping));
+    }
     if (!keys.aurora) return sendChat(client, '§cAurora API key is missing. Use §e/apikey aurora <key>§c.');
     sendChat(client, `§8[§bPing§8] §7Fetching Aurora ping for §f${target}§7...`);
-    const uuid = await resolveUuid(target);
-    if (!uuid) return sendChat(client, `§cPlayer not found: §f${target}`);
+    const uuid = await resolveUuid(target, client);
+    if (!uuid) return;
     const ping = await getAuroraPingRaw(uuid);
     renderPingDetails(client, target, ping);
 }
@@ -15625,32 +16468,43 @@ function isSupportedTabStatsMode(mode) {
     return mode === 'BEDWARS' || mode === 'SKYWARS';
 }
 
-const startupCommandSummary = getStartupCommandSummary();
-console.log([
-    '============================================================',
-    ' Fury Gateway is running',
-    ' Smart Hypixel routing, live game tools, and safe command pacing.',
-    '',
-    ' Connection addresses',
-    `   Direct:   localhost:${serverSettings.proxyDirectPort} -> ${serverSettings.proxyDirectHost}`,
-    `   Failover: localhost:${serverSettings.proxyFailoverPort} -> ${serverSettings.proxyFailoverHost}`,
-    ...(serverSettings.proxyCustomPort ? [`   Custom:   localhost:${serverSettings.proxyCustomPort} -> ${serverSettings.proxyCustomHost}`] : []),
-    '',
-    ' In-game commands',
-    ...startupCommandSummary.map(line => `   ${line}`),
-    '',
-    ' Outgoing Hypixel commands are serialized with a 400 ms safety gap.',
-    ' Use /help in Minecraft for clickable commands, examples, and all options.',
-    '============================================================'
-].join('\n'));
+async function startProxyListeners() {
+    // Session readers are synchronous during gameplay. Load the initial
+    // publication before accepting packets so they always have a baseline.
+    await sessionStore.refreshFromDisk();
+    if (proxyStopping) return;
+    for (const config of serverConfigs) createProxyServer(config.port, config.host, config.name, config);
+    ownedListeners.push(ownListener(healthServer.start(serverSettings.healthPort)));
 
-// Install after startup ownership is complete. One deadline is supplied by Main.
+    const startupCommandSummary = getStartupCommandSummary();
+    console.log([
+        '============================================================',
+        ' Fury Gateway is running',
+        ' Smart Hypixel routing, live game tools, and safe command pacing.',
+        '',
+        ' Connection addresses',
+        `   Direct:   localhost:${serverSettings.proxyDirectPort} -> ${serverSettings.proxyDirectHost}`,
+        `   Failover: localhost:${serverSettings.proxyFailoverPort} -> ${serverSettings.proxyFailoverHost}`,
+        ...(serverSettings.proxyCustomPort ? [`   Custom:   localhost:${serverSettings.proxyCustomPort} -> ${serverSettings.proxyCustomHost}`] : []),
+        '',
+        ' In-game commands',
+        ...startupCommandSummary.map(line => `   ${line}`),
+        '',
+        ' Outgoing Hypixel commands are serialized with a 400 ms safety gap.',
+        ' Use /help in Minecraft for clickable commands, examples, and all options.',
+        '============================================================'
+    ].join('\n'));
+}
+
+// Install before loading history so shutdown can also stop during startup.
 installServiceShutdown({
     async quiesce() {
         denickIdentityMigration.close();
+        hypixelFallbackValidation?.abort();
         cancelPendingStatsRetries();
         hypixelApiClient.close?.();
         proxyStopping = true;
+        sessionStore.stopLoading();
         upstreamOwner.quiesce();
         liveSettingsWatcher?.close();
         clearTimeout(liveSettingsReloadTimer);
@@ -15675,4 +16529,9 @@ installServiceShutdown({
         await Promise.all(ownedListeners.map(listener => listener.close()));
             await jsonWriter.close();
     }
+});
+
+startProxyListeners().catch(error => {
+    console.error('[Proxy] Startup failed:', error.message);
+    process.exit(1);
 });

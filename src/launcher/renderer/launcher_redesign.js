@@ -20,7 +20,7 @@ const ICONS = {
 const svg = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.settings}</svg>`;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 
-function mount({ document, invoke, clipboard, nativeImage, navigate, settingsPage, getState, switchAccount, removeAccount, refresh }) {
+function mount({ document, invoke, clipboard, nativeImage, navigate, settingsPage, getState, switchAccount, removeAccount, refresh, openExternal }) {
     const $ = value => document.querySelector(value);
     const $$ = value => [...document.querySelectorAll(value)];
     const node = (tag, className, html = '') => { const el=document.createElement(tag); el.className=className; el.innerHTML=html; return el; };
@@ -185,7 +185,7 @@ function mount({ document, invoke, clipboard, nativeImage, navigate, settingsPag
     const audiences=$('.world-label-layout').querySelector('.nametag-audience-cards')||$('.world-label-layout').lastElementChild;if(audiences&&audiences!==preview)worldControls.append(audiences);worldDesigner.append(preview);
     const previewHeader=node('div','fury-nametag-preview-header','<strong>Preview</strong><div></div>');preview.prepend(previewHeader);
     const audienceChoices=previewHeader.querySelector('div');audienceChoices.setAttribute('role','radiogroup');audienceChoices.setAttribute('aria-label','Preview player group');
-    for(const [key,label] of [['teammates','Teammates'],['threats','Threats'],['others','Others']]){const b=button(label,()=>document.querySelector(`[data-nametag-audience="${key}"]`).click());b.dataset.previewAudience=key;b.setAttribute('role','radio');b.setAttribute('aria-checked',String(key==='threats'));b.tabIndex=key==='threats'?0:-1;audienceChoices.append(b);}
+    for(const [key,label] of [['teammates','Teammates'],['threats','Threats'],['others','Others'],['duels','Duels']]){const b=button(label,()=>document.querySelector(`[data-nametag-audience="${key}"]`).click());b.dataset.previewAudience=key;b.setAttribute('role','radio');b.setAttribute('aria-checked',String(key==='threats'));b.tabIndex=key==='threats'?0:-1;audienceChoices.append(b);}
     audienceChoices.addEventListener('keydown',event=>{
         const choices=[...audienceChoices.querySelectorAll('button')],index=choices.indexOf(event.target);
         if(index<0||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
@@ -466,7 +466,7 @@ function mount({ document, invoke, clipboard, nativeImage, navigate, settingsPag
     const lobbySpam = require('./launcher_lobby_spam').mount({document,node,button,invoke,getState});
     const inGameAppearance = require('./launcher_ingame_appearance').mount({document});
     if(!document.documentElement.classList.contains('fury-design-a'))require('./launcher_segmented_controls').mount(document);
-    const onboarding=require('./launcher_onboarding').mount({document,node,button,invoke,clipboard,navigate,getState,refresh,skin:avatar});
+    const onboarding=require('./launcher_onboarding').mount({document,node,button,invoke,clipboard,navigate,getState,refresh,openExternal});
     function update(next){onboarding.update();renderAccounts();renderLogs();convertChecks();fitOverlay();pages.update(next);
         nicks.update(next);
         nickroll.update(next);

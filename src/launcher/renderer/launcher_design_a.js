@@ -88,8 +88,6 @@ function mount({document,navigate,settingsPage,getState,showIngame,startProxy,st
  const sharePrefs=$('.fury-share-preferences');sharePrefs.prepend($('.party-chat-preview'));
  $('.fury-share-body').classList.add('ds-share-body');
  append(page('api'),killSwitch);
- const method=$('#share-tags-team-summary').closest('label');method.classList.add('ds-method');
- method.querySelector('.fury-binary-off').textContent='Players';method.querySelector('.fury-binary-on').textContent='Teams';
 
  // Auto Dodge keeps both visibility gates and every existing number control.
  const body=$('.auto-dodge-body'),trigger=$('.fury-dodge-options'),thresholdRow=$('.fury-dodge-thresholds');
@@ -118,8 +116,7 @@ function mount({document,navigate,settingsPage,getState,showIngame,startProxy,st
  if(preview&&editor){const parent=preview.parentElement;parent.classList.add('ds-tab-layout');parent.prepend(preview);editor.classList.add('ds-tab-controls');}
  const nameDesigner=$('.world-label-designer');if(nameDesigner){nameDesigner.classList.add('ds-name-workspace');nameDesigner.prepend($('#nametag-preview-stage'));}
  const score=page('display').querySelector('[data-ingame="scoreboard"]');if(score)score.classList.add('ds-score-workspace');
- const identityPane=page('display').querySelector('[data-ingame="colors"]');
- if(identityPane){const identity=$('.ia-identity');if(identity)page('denick').append(section('In-game identity',identity));$('.fury-ingame-tabs button[data-ingame="colors"]').textContent='Chat colors';}
+ $('.fury-ingame-tabs button[data-ingame="colors"]').textContent='Chat colors';
 
  // Appearance keeps the real theme/accent selectors and sidebar preference.
  $('.appearance-studio-controls')?.classList.add('ds-appearance-workspace');

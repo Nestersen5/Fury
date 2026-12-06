@@ -97,6 +97,7 @@ const state = {
     shareTagsFancy: false, // fancy = star level + icons in broadcast lines
     shareTagsMonthlyFkdr: true,
     shareTagsTeamSummary: true,
+    shareTagsAutoMethod: false,
     shareTagsColorLocal: true, // recolor our own share echoes locally (no doubling)
     shareTagsIncludeTagged: true,
     shareTagsIncludeNicks: true,

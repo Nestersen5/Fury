@@ -84,6 +84,18 @@ test('conflicts prefer manual, newest evidence, then stable name; updates/remova
     await reloaded.flush({ strict: true });
 });
 
+test('removing a nickname clears all owners and preserves a real IGN with the same name', async () => {
+    const historyFile = file(), store = createDenickHistory({ historyFile, writeJsonOffThread: writer });
+    store.appendDenickHistory(entry('Shared', 'Alpha'));
+    store.appendDenickHistory(entry('Shared', 'Bravo', 'manual'));
+    store.appendDenickHistory(entry('OtherNick', 'Shared'));
+    assert.equal(store.removeDenickMatches('sHaReD'), 2);
+    await store.flush({ strict: true });
+    const reloaded = createDenickHistory({ historyFile, writeJsonOffThread: writer });
+    assert.equal(reloaded.findKnownDenickByNick('Shared'), null);
+    assert.equal(reloaded.findKnownDenickByNick('OtherNick').realName, 'Shared');
+});
+
 test('unchanged launcher history reuses projection and omits its payload; atomic edits/deletion invalidate it', async () => {
     const historyFile = file(), reader = createLauncherDenickHistory(historyFile);
     const empty = reader.get(); assert.equal(reader.get(empty.revision), null);

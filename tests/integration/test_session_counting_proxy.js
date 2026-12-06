@@ -19,7 +19,8 @@ async function scenario(apiAvailable) {
         proxyFailoverPort: failover, healthPort: health, proxyDirectHost: '127.0.0.1', proxyFailoverHost: '127.0.0.1' }));
     fs.writeFileSync(path.join(directory, 'features_config.json'), JSON.stringify({ apiKillSwitchEnabled: !apiAvailable,
         autoSkinDenickEnabled: false, autoStatsDenickEnabled: false, tabStatsEnabled: false,
-        nametagOverlayEnabled: false, autoScanOnGameStart: false }));
+        nametagOverlayEnabled: false, autoScanOnGameStart: false,
+        denickRealIgnNametags: true, denickRealSkin: false }));
     const preload = path.join(directory, 'fixture.cjs');
     const resolve = name => JSON.stringify(require.resolve(name));
     fs.writeFileSync(preload, `
@@ -67,6 +68,22 @@ require(${resolve('../../src/stats/fetch')}).createStatsFetch = () => ({getPlaye
             auth: 'offline', version: '1.8.9', keepAlive: false });
         player.on('error', () => {});
         await eventually(() => assert(peer), 'Upstream login');
+        await eventually(() => {
+            assert.equal(player.compressionThreshold, 256 * 1024);
+            assert.equal(peer.compressionThreshold, 256);
+        }, 'Negotiating separate local and upstream compression thresholds');
+        const bulk = {
+            skyLightSent: true,
+            meta: [{ x: 0, z: 0, bitMap: 65535 }, { x: 1, z: 0, bitMap: 65535 }],
+            data: Buffer.alloc(2 * (16 * 12288 + 256))
+        };
+        let bulkReceived;
+        player.once('map_chunk_bulk', packet => { bulkReceived = packet; });
+        peer.write('map_chunk_bulk', bulk);
+        await eventually(() => assert(bulkReceived), 'Forwarding a bulk chunk above both thresholds');
+        assert.equal(bulkReceived.skyLightSent, bulk.skyLightSent);
+        assert.deepEqual(bulkReceived.meta, bulk.meta);
+        assert(bulkReceived.data.equals(bulk.data), 'Bulk chunk payload arrived intact');
         // Chat and title results both exercise the real packet dispatcher.
         for (let round = 1; round <= 2; round++) {
             chat('Opponent: Rival');
@@ -100,7 +117,28 @@ require(${resolve('../../src/stats/fetch')}).createStatsFetch = () => ({getPlaye
         await delay(150);
         score('Mode: Doubles', 2, 1);
         chat('Protect your bed and destroy the enemy beds.');
+        score('Players: 8/16', 4, 1);
+        score('Waiting...', 3, 1);
         await delay(150);
+        const rivalPackets = [];
+        const rivalUuid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+        player.on('packet', (packet, meta) => {
+            if (meta.name === 'named_entity_spawn' && packet.entityId === 7) rivalPackets.push('spawn');
+            if (meta.name === 'entity_destroy' && packet.entityIds.includes(7)) rivalPackets.push('destroy');
+            if (meta.name === 'player_info' && packet.data.some(entry => entry.name === 'RealRival')) rivalPackets.push('profile');
+        });
+        const spawn = () => peer.write('named_entity_spawn', {
+            entityId: 7, playerUUID: rivalUuid, x: 96, y: 2560, z: 32, yaw: 64, pitch: 24, currentItem: 0, metadata: []
+        });
+        spawn();
+        await eventually(() => assert.deepEqual(rivalPackets, ['spawn']), 'Visible opponent spawned');
+        player.write('chat', { message: '/denick add Rival RealRival' });
+        await eventually(() => assert(rivalPackets.includes('profile')), 'Denick profile refreshed during BedWars');
+        peer.write('entity_destroy', { entityIds: [7] });
+        spawn();
+        await eventually(() => assert(rivalPackets.length >= 4), 'Natural respawn after profile refresh');
+        assert.deepEqual(rivalPackets, ['spawn', 'profile', 'destroy', 'spawn'],
+            'Fury forwards the natural respawn without rebuilding the body mid-game');
         chat('Rival was killed by SessionTester.');
         // Learn the server only after activation: the original game key must
         // remain valid for reconnect and the end-of-game chat tail.

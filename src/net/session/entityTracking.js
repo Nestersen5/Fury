@@ -55,7 +55,7 @@ function createEntityTracker(deps) {
         const x = Number(position.x);
         const y = Number(position.y);
         const z = Number(position.z);
-        if (![x, y, z].every(Number.isFinite)) return null;
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
         const key = nickKey(name);
         const entry = recentPlayerPositions.get(key);
         if (entry) {
@@ -119,9 +119,7 @@ function createEntityTracker(deps) {
         playerEntities.delete(id);
     }
 
-    function updatePlayerEntityPositionValues(id, x, y, z, source, at) {
-        const current = playerEntities.get(id);
-        if (!current) return;
+    function updatePlayerEntityPositionValues(current, x, y, z, source, at) {
         current.x = x;
         current.y = y;
         current.z = z;
@@ -138,12 +136,14 @@ function createEntityTracker(deps) {
     }
 
     function updatePlayerEntityPosition(entityId, position, source = 'packet') {
-        if (!Number.isFinite(Number(entityId)) || !position) return;
+        const id = Number(entityId);
+        if (!Number.isFinite(id) || !position) return;
         const x = Number(position.x);
         const y = Number(position.y);
         const z = Number(position.z);
-        if (![x, y, z].every(Number.isFinite)) return;
-        updatePlayerEntityPositionValues(Number(entityId), x, y, z, source, Date.now());
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+        const current = playerEntities.get(id);
+        if (current) updatePlayerEntityPositionValues(current, x, y, z, source, Date.now());
     }
 
     function updatePlayerEntityRelativePosition(entityId, data = {}) {
@@ -153,9 +153,9 @@ function createEntityTracker(deps) {
         const dx = Number(data.dX ?? data.dx ?? data.deltaX ?? 0) / 32;
         const dy = Number(data.dY ?? data.dy ?? data.deltaY ?? 0) / 32;
         const dz = Number(data.dZ ?? data.dz ?? data.deltaZ ?? 0) / 32;
-        if (![dx, dy, dz].every(Number.isFinite)) return;
+        if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return;
         updatePlayerEntityPositionValues(
-            id,
+            current,
             Number(current.x || 0) + dx,
             Number(current.y || 0) + dy,
             Number(current.z || 0) + dz,

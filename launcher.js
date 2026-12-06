@@ -85,7 +85,7 @@ app.on('web-contents-created', (event, contents) => {
 const { createReminderAccountStore, createRememberedReminders } = require('./src/reminders/rememberedAccount');
 const { createHypixelApiClient } = require('./features/hypixel_api_client');
 const { attachHypixelApiCoordinator } = require('./src/net/hypixelApiCoordinator');
-const { normalizeAccount, sameAccount, sessionBelongsToAccount, buildAccountCatalog, createViewedAccountStore } = require('./src/accounts/launcherAccounts');
+const { normalizeAccount, sameAccount, sessionBelongsToAccount, createSessionAccountReader, buildAccountCatalog, createViewedAccountStore } = require('./src/accounts/launcherAccounts');
 const { promoteAuthCache } = require('./src/accounts/authCache');
 const { createRemovedAccountStore, removeAuthCaches } = require('./src/accounts/accountRemoval');
 const removedAccounts = createRemovedAccountStore(dataPath('launcher_data', 'removed-accounts.json'));
@@ -113,9 +113,9 @@ async function refreshRememberedReminders({ force = false } = {}) {
 }
 
 function getLauncherAccounts() {
-    const raw = readJsonFile(SESSION_DATA_FILE);
+    const sessions = readSessionAccounts();
     return removedAccounts.filter(buildAccountCatalog({ authAccounts: getAuthAccounts().filter(account => account.folderExists || account.uuid),
-        sessions: Array.isArray(raw?.sessions) ? raw.sessions : Array.isArray(raw) ? raw : [],
+        sessions,
         remembered: reminderAccounts.selected() }));
 }
 
@@ -138,6 +138,7 @@ const PINNED_AUTH_USERS = app.isPackaged ? []
 const LOCAL_COSMETIC_SEARCH_URL = require('./src/net/cosmeticSearchAddress').localCosmeticSearchUrl();
 const COSMETIC_SEARCH_TOKEN = process.env.COSMETIC_SEARCH_TOKEN || '';
 const SESSION_DATA_FILE = dataPath('session_data.json');
+const readSessionAccounts = createSessionAccountReader(SESSION_DATA_FILE);
 const LAUNCHER_DENICK_LOOKUP_RANGE = 800;
 const LAUNCHER_DENICK_MAX_RESULTS = 100;
 
@@ -1197,7 +1198,7 @@ async function getProxyHealth(settings, { overlayVisible, includeSessions = fals
             if (sessionBase) query.set('sessionRevision', sessionBase.revision);
         }
         const suffix = query.size ? `?${query.toString()}` : '';
-        const res = await axios.get(`http://127.0.0.1:${settings.server.healthPort}/health${suffix}`, { timeout: 800 });
+        const res = await axios.get(`http://127.0.0.1:${settings.server.healthPort}/health${suffix}`, { timeout: includeSessions ? 4000 : 800 });
         // F7 owns child identity. A health response from a replaced/exited child
         // must not publish into the current receiver, even without a newer UI
         // request ticket. Standalone-proxy polling retains its existing path.
@@ -1262,13 +1263,16 @@ function settingChanges(before, after) {
     add('Lobby scoreboard FKDR decimal digits', before.features?.bedwarsLobbyScoreboardDecimals ?? 4, after.features?.bedwarsLobbyScoreboardDecimals ?? 4);
     addList('Chat triggers', before.chatTriggers?.triggers || [], after.chatTriggers?.triggers || []);
     add('Lobby spam sensitivity', before.features?.lobbySpamSensitivity || 'balanced', after.features?.lobbySpamSensitivity || 'balanced');
+    const shareMethod = features => features?.shareTagsAutoMethod ? 'Auto' : features?.shareTagsTeamSummary ? 'Teams' : 'Players';
+    add('Share as', shareMethod(before.features), shareMethod(after.features));
     [
         ['Tab stats', 'tabStatsEnabled'],
+        ['First Rush', 'tabStatsShowFirstRush'],
+        ['Strongest Team First Rush', 'tabStatsShowRankedFirstRush'],
         ['Tab resource timers', 'tabResourcesEnabled'],
         ['Tab phase timers', 'tabPhasesEnabled'],
         ['Auto share tags to party', 'shareTagsAuto'],
         ['Fancy share lines', 'shareTagsFancy'],
-        ['Team share summaries', 'shareTagsTeamSummary'],
         ['Recolor own share lines', 'shareTagsColorLocal'],
         ['Include monthly FKDR in share', 'shareTagsMonthlyFkdr'],
         ['Live share keeps team order', 'shareTagsGroupByTeam'],
@@ -1319,8 +1323,12 @@ function settingChanges(before, after) {
     addList('BedWars tab fields', before.features?.tabStatsBedwarsFields || [], after.features?.tabStatsBedwarsFields || []);
     addList('Tab resources', before.features?.tabResourceTypes || [], after.features?.tabResourceTypes || []);
     addList('Tab phases', before.features?.tabPhaseTypes || [], after.features?.tabPhaseTypes || []);
+    addList('Duels tab fields', before.features?.tabStatsDuelsFields || [], after.features?.tabStatsDuelsFields || []);
     addList('SkyWars tab fields', before.features?.tabStatsSkywarsFields || [], after.features?.tabStatsSkywarsFields || []);
-    add('Tab stat label style', before.features?.tabStatsLabelStyle || 'compact', after.features?.tabStatsLabelStyle || 'compact');
+    add('Bed Wars Tab stat labels', before.features.tabStatsBedwarsLabelStyle, after.features.tabStatsBedwarsLabelStyle);
+    add('Tab Stats tag style', before.features.tabStatsTagDisplayMode, after.features.tabStatsTagDisplayMode);
+    add('SkyWars Tab stat labels', before.features.tabStatsSkywarsLabelStyle, after.features.tabStatsSkywarsLabelStyle);
+    add('Duels Tab stat labels', before.features.tabStatsDuelsLabelStyle, after.features.tabStatsDuelsLabelStyle);
     add('Nametag tag style', before.features?.nametagTagDisplayMode || 'acronyms', after.features?.nametagTagDisplayMode || 'acronyms');
     [
         ['Teammate prefix', 'nametagTeammatesPrefix'],
@@ -1334,7 +1342,9 @@ function settingChanges(before, after) {
         ['Other prefix', 'nametagOthersPrefix'],
         ['Other prefix fallback', 'nametagOthersPrefixFallback'],
         ['Other suffix', 'nametagOthersSuffix'],
-        ['Other suffix fallback', 'nametagOthersSuffixFallback']
+        ['Other suffix fallback', 'nametagOthersSuffixFallback'],
+        ['Duels before name', 'nametagDuelsPrefix'],
+        ['Duels after name', 'nametagDuelsSuffix']
     ].forEach(([label, key]) => add(label, before.features?.[key] || 'none', after.features?.[key] || 'none'));
     add('Session inactivity boundary', before.features?.sessionBoundaryMinutes ?? 180, after.features?.sessionBoundaryMinutes ?? 180);
     add('Session history retention', before.features?.sessionRetention ?? 100, after.features?.sessionRetention ?? 100);
@@ -2053,10 +2063,13 @@ handleLauncherRequest('settings:save-features', async (event, settings) => {
         anticheatTeamAlertsEnabled: settings?.features?.anticheatTeamAlertsEnabled ?? before.features?.anticheatTeamAlertsEnabled,
         anticheatPartyBroadcastEnabled: settings?.features?.anticheatPartyBroadcastEnabled ?? before.features?.anticheatPartyBroadcastEnabled,
         tabStatsEnabled: settings?.features?.tabStatsEnabled ?? before.features?.tabStatsEnabled,
+        tabStatsShowFirstRush: settings?.features?.tabStatsShowFirstRush ?? before.features?.tabStatsShowFirstRush,
+        tabStatsShowRankedFirstRush: settings?.features?.tabStatsShowRankedFirstRush ?? before.features?.tabStatsShowRankedFirstRush,
         autoScanOnGameStart: true,
         shareTagsAuto: settings?.features?.shareTagsAuto ?? before.features?.shareTagsAuto,
         shareTagsFancy: settings?.features?.shareTagsFancy ?? before.features?.shareTagsFancy,
         shareTagsTeamSummary: settings?.features?.shareTagsTeamSummary ?? before.features?.shareTagsTeamSummary,
+        shareTagsAutoMethod: settings?.features?.shareTagsAutoMethod ?? before.features?.shareTagsAutoMethod,
         shareTagsColorLocal: settings?.features?.shareTagsColorLocal ?? before.features?.shareTagsColorLocal,
         shareTagsMonthlyFkdr: settings?.features?.shareTagsMonthlyFkdr ?? before.features?.shareTagsMonthlyFkdr,
         shareTagsGroupByTeam: settings?.features?.shareTagsGroupByTeam ?? before.features?.shareTagsGroupByTeam,
@@ -2133,7 +2146,14 @@ handleLauncherRequest('settings:save-features', async (event, settings) => {
         tabPhasesEnabled: settings?.features?.tabPhasesEnabled ?? before.features?.tabPhasesEnabled,
         tabPhaseTypes: settings?.features?.tabPhaseTypes ?? before.features?.tabPhaseTypes,
         tabStatsSkywarsFields: settings?.features?.tabStatsSkywarsFields ?? before.features?.tabStatsSkywarsFields,
+        tabStatsDuelsFields: settings?.features?.tabStatsDuelsFields ?? before.features?.tabStatsDuelsFields,
+        nametagDuelsPrefix: settings?.features?.nametagDuelsPrefix ?? before.features?.nametagDuelsPrefix,
+        nametagDuelsSuffix: settings?.features?.nametagDuelsSuffix ?? before.features?.nametagDuelsSuffix,
+        tabStatsTagDisplayMode: settings?.features?.tabStatsTagDisplayMode ?? before.features?.tabStatsTagDisplayMode,
         tabStatsLabelStyle: settings?.features?.tabStatsLabelStyle ?? before.features?.tabStatsLabelStyle,
+        tabStatsBedwarsLabelStyle: settings?.features?.tabStatsBedwarsLabelStyle ?? before.features?.tabStatsBedwarsLabelStyle,
+        tabStatsSkywarsLabelStyle: settings?.features?.tabStatsSkywarsLabelStyle ?? before.features?.tabStatsSkywarsLabelStyle,
+        tabStatsDuelsLabelStyle: settings?.features?.tabStatsDuelsLabelStyle ?? before.features?.tabStatsDuelsLabelStyle,
         tabStatsShowKillRatio: settings?.features?.tabStatsShowKillRatio ?? before.features?.tabStatsShowKillRatio,
         tabStatsShowWinRatio: settings?.features?.tabStatsShowWinRatio ?? before.features?.tabStatsShowWinRatio,
         nametagOverlayEnabled: settings?.features?.nametagOverlayEnabled ?? before.features?.nametagOverlayEnabled,

@@ -153,3 +153,57 @@ test('unchanged history still uses the same projection and WeakMap cache', async
     const write = store.flush({ strict: true }); await publish(jobs[0]); jobs[0].acknowledge(null, jobs[0].receipt); await write;
     assert.equal(cache.get(store, { knownRevision: changed.revision }).unchanged, true);
 });
+
+test('worker batches load complete sessions and discard a reload superseded by a local mutation', async () => {
+    const file = path.join(root, 'batched-load.json');
+    const initial = seed();
+    const session = initial.sessions[0];
+    session.games.push(...Array.from({ length: 39 }, (_, index) => ({
+        ...session.games[0], id: `g${index + 1}`, at: 2001 + index
+    })));
+    fs.writeFileSync(file, JSON.stringify(initial));
+    const writer = createJsonWriter({ workerPath: path.join(REPOSITORY_ROOT, 'src/storage/json_writer_worker.js') });
+    let holdNext;
+    let batches = 0;
+    const store = createSessionStore({
+        sessionFile: file, ...writer, logger: { error() {} },
+        async readSessionBatch(...args) {
+            batches += 1;
+            const result = await writer.readSessionBatch(...args);
+            if (holdNext) await holdNext;
+            return result;
+        }
+    });
+    try {
+        await store.refreshFromDisk();
+        assert(batches > 1);
+        assert.deepEqual(store.findSession('s').games.map(game => game.id), session.games.map(game => game.id));
+
+        session.games[0].result = 'loss';
+        await writeFileAtomic(file, JSON.stringify(initial));
+        store.cache.nextCheckAt = 0;
+        let release;
+        holdNext = new Promise(resolve => { release = resolve; });
+        const refresh = store.refreshFromDisk();
+        assert.equal(current(store), 'win');
+        release();
+        await refresh;
+        holdNext = null;
+        assert.equal(current(store), 'loss');
+        assert.equal(store.findSession('s').games.length, 40);
+
+        session.games[0].result = 'win';
+        await writeFileAtomic(file, JSON.stringify(initial));
+        store.cache.nextCheckAt = 0;
+        holdNext = new Promise(resolve => { release = resolve; });
+        const superseded = store.refreshFromDisk();
+        mutate(store, 'draw');
+        release();
+        await superseded;
+        assert.equal(current(store), 'draw');
+        assert.equal(disk(file), 'win');
+        await assert.rejects(store.flush({ strict: true }), /changed externally/);
+    } finally {
+        await writer.close();
+    }
+});

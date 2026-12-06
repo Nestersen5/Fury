@@ -13,6 +13,8 @@ function delay(ms) {
     const originalAxiosGet = axios.get;
     const uuid = '1234567890abcdef1234567890abcdef';
     let mojangCalls = 0;
+    let mcstatsCalls = 0;
+    let hypixelKeyConfigured = true;
     let hypixelPlayerCalls = 0;
     let urchinRawCalls = 0;
     const observedPlayerResponses = [];
@@ -24,15 +26,26 @@ function delay(ms) {
                 await delay(15);
                 return { data: { id: uuid, name: String(url).split('/').pop() } };
             }
+            if (String(url).startsWith('https://mcstats.mutebefehl.de/player/')) {
+                mcstatsCalls += 1;
+                return { data: '<script type="application/ld+json">' + JSON.stringify({
+                    '@type': 'ProfilePage',
+                    mainEntity: { name: 'TestPlayer', identifier: uuid }
+                }) + '</script><div class="tool-card kpi k-star"><div class="kpi-value">123</div>'
+                    + '<table class="stats"><thead><tr><th>Mode</th><th>Games</th><th>Wins</th><th>Losses</th>'
+                    + '<th>Final kills</th><th>Final deaths</th><th>Beds broken</th><th>Beds lost</th></tr></thead>'
+                    + '<tbody><tr><th scope="row">Overall</th><td>12</td><td>10</td><td>2</td>'
+                    + '<td>100</td><td>20</td><td>30</td><td>5</td></tr></tbody></table>' };
+            }
             throw new Error(`Unexpected axios.get call: ${url}`);
         };
 
         const globalCache = new Map();
-        const { getPlayerData } = createStatsFetch({
+        const { getPlayerData, setStatsProvider } = createStatsFetch({
             globalCache,
             cacheDuration: 5 * 60 * 1000,
             getHypixelKey: () => 'hypixel-key',
-            hasHypixelApiKeyConfigured: () => true,
+            hasHypixelApiKeyConfigured: () => hypixelKeyConfigured,
             hypixelApiGet: async (url) => {
                 hypixelPlayerCalls += 1;
                 assert(String(url).includes(`/v2/player?uuid=${uuid}`));
@@ -103,6 +116,37 @@ function delay(ms) {
         assert.strictEqual(cached.fromCache, true);
         assert.strictEqual(cached.data.urchin.tag, 'cached-batch');
         assert.strictEqual(hypixelPlayerCalls, 1, 'Cached override merge should not call Hypixel again');
+
+        let releaseIdentity;
+        const identity = new Promise(resolve => { releaseIdentity = resolve; });
+        const queued = getPlayerData('OtherPlayer', { includeErrors: true, runIdentityLookup: async lookup => {
+            await identity;
+            return lookup();
+        } });
+        await delay(1);
+        assert.strictEqual(mojangCalls, 1, 'a queued identity lookup must wait before sending HTTP');
+        assert.strictEqual(hypixelPlayerCalls, 1);
+        releaseIdentity();
+        assert.strictEqual((await queued).data.player.uuid, uuid);
+        assert.strictEqual(mojangCalls, 2);
+        assert.strictEqual(hypixelPlayerCalls, 2);
+
+        hypixelKeyConfigured = false;
+        setStatsProvider('mcstats');
+        const mcstats = await getPlayerData('TestPlayer', { includeErrors: true });
+        assert.strictEqual(mcstats.data.statsProvider, 'mcstats');
+        assert.strictEqual(mcstats.data.player.achievements.bedwars_level, 123);
+        assert.strictEqual(mcstats.data.player.stats.Bedwars.final_kills_bedwars, 100);
+        assert.strictEqual(mcstats.data.player.stats.Bedwars.winstreak, undefined);
+        assert.strictEqual((await getPlayerData('TestPlayer')).fromCache, true);
+        assert.strictEqual(mcstatsCalls, 1);
+        assert.strictEqual(hypixelPlayerCalls, 2);
+        const mismatch = await getPlayerData('TestPlayer', { includeErrors: true,
+            realUuid: 'abcdef1234567890abcdef1234567890' });
+        assert.strictEqual(mismatch.errorType, 'mcstats_profile_missing');
+        hypixelKeyConfigured = true;
+        await getPlayerData('TestPlayer', { requireHypixel: true });
+        assert.strictEqual(hypixelPlayerCalls, 3);
     } finally {
         axios.get = originalAxiosGet;
     }

@@ -5,6 +5,12 @@ function stripMinecraftFormatting(value = '') {
         .trim();
 }
 
+function cleanPregameSidebarText(value) {
+    // Hypixel inserts an invisible supplementary character between a
+    // scoreboard team's prefix and suffix to make the row key unique.
+    return stripMinecraftFormatting(String(value || '').replace(/[\u{10000}-\u{10FFFF}]/gu, ''));
+}
+
 // Hypixel system lines (e.g. "Party Leader: ...") that look like "Name: text".
 const BEDWARS_PREGAME_IGNORED_SENDERS = new Set([
     'reminder',
@@ -22,14 +28,13 @@ function isBedwarsPregameIgnoredSender(value = '') {
 }
 
 function isBedwarsPregameScoreboard(value = '') {
-    const clean = stripMinecraftFormatting(value).toUpperCase();
+    const clean = cleanPregameSidebarText(value).toUpperCase();
     const compact = clean.replace(/[^A-Z0-9/]/g, '');
     if (!compact.includes('BEDWARS')) return false;
     if (/\bDUELS?\b/.test(clean)) return false;
     if (compact.includes('SLUMBERTICKETS') || compact.includes('LEVELPROGRESS')) return false;
 
     const hasPregameDetails = /\bMAP\s*:/.test(clean)
-        && /\bMODE\s*:/.test(clean)
         && /\bPLAYERS\s*:\s*\d+\s*\/\s*\d+/.test(clean);
     const hasCountdown = compact.includes('STARTINGIN') || compact.includes('WAITING');
     return hasPregameDetails && hasCountdown;
@@ -37,11 +42,11 @@ function isBedwarsPregameScoreboard(value = '') {
 
 function parseBedwarsPregameMap(value = '') {
     const lines = Array.isArray(value)
-        ? value.map(line => stripMinecraftFormatting(line)).filter(Boolean)
+        ? value.map(cleanPregameSidebarText).filter(Boolean)
         : [];
     const clean = lines.length
         ? lines.join(' ')
-        : stripMinecraftFormatting(value);
+        : cleanPregameSidebarText(value);
     if (!isBedwarsPregameScoreboard(clean)) return null;
 
     // Prefer the reconstructed scoreboard line. Score packets are not required

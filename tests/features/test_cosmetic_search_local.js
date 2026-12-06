@@ -47,7 +47,7 @@ if (process.env.FURY_COSMETIC_TEST_PRELOAD === '1') {
                 response.setEncoding('utf8');
                 response.on('data', chunk => { body += chunk; });
                 response.on('end', () => {
-                    try { resolve({ status: response.statusCode, body: JSON.parse(body) }); }
+                    try { resolve({ status: response.statusCode, headers: response.headers, body: JSON.parse(body) }); }
                     catch (error) { reject(error); }
                 });
             }).on('error', reject);
@@ -102,6 +102,7 @@ if (process.env.FURY_COSMETIC_TEST_PRELOAD === '1') {
             assert.equal((await get(port, '/api/cosmetics/fields')).body.fields.length, 12);
             let result = await search('killMessage=killmessages_counter');
             assert.equal(result.status, 200);
+            assert.match(result.headers['x-fury-aurora-request-times'], /^\d+$/);
             assert.equal(result.body.totalMatches, 2);
             assert.deepEqual(result.body.data.map(row => row.name), ['Alpha', 'Beta']);
             assert.equal((await search('killmsg=killmessages_counter')).body.totalMatches, 2);
@@ -113,6 +114,7 @@ if (process.env.FURY_COSMETIC_TEST_PRELOAD === '1') {
             assert.equal((await search('unknown=value')).body.totalMatches, 0);
             result = await search('killMessage=killmessages_counter&limit=1&offset=1');
             assert.equal(result.body.totalMatches, 2);
+            assert.equal(result.headers['x-fury-aurora-request-times'], undefined);
             assert.equal(result.body.data[0].name, 'Beta');
             await eventually(() => assert.deepEqual(first.requests, ['key-a']), 'Fresh-cache request notification');
 
@@ -123,7 +125,9 @@ if (process.env.FURY_COSMETIC_TEST_PRELOAD === '1') {
             writeKey('error-key');
             assert.equal((await search('killMessage=anything')).status, 502);
             writeKey('timeout-key');
-            assert.equal((await search('killMessage=anything')).status, 502);
+            result = await search('killMessage=anything');
+            assert.equal(result.status, 502);
+            assert.match(result.headers['x-fury-aurora-request-times'], /^\d+$/);
             writeKey('');
             result = await search('killMessage=anything');
             assert.equal(result.status, 502);

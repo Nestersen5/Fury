@@ -107,9 +107,12 @@ html.fury-redesign.fury-settings-roomy .share-threshold-fields label { display:f
 html.fury-redesign.fury-settings-roomy .share-threshold-fields label >span { text-transform:none!important;font-size:12px!important;line-height:18px!important;letter-spacing:0!important;font-weight:500!important; }
 .fury-share-body { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:28px; }
 html.fury-redesign.fury-settings-roomy .fury-share-method-selector { display:grid!important;grid-template-columns:minmax(0,1fr)!important;align-items:stretch!important; }
-html.fury-redesign.fury-settings-roomy .fury-share-method-selector .feature-toggle { width:100%; }
-html.fury-redesign.fury-settings-roomy .fury-share-method-selector .fury-binary-choice { width:100%!important;min-width:0!important; }
-html.fury-redesign.fury-settings-roomy .fury-share-method-selector .fury-binary-choice:not(:has(input:checked)) .fury-binary-off { background:var(--fury-gold)!important;color:var(--fury-selection-ink)!important; }
+.share-method-choices { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:200px;max-width:100%;gap:4px;padding:4px;border:1px solid var(--fury-border);border-radius:10px;background:var(--fury-inset); }
+.share-method-choices label { position:relative;display:grid;place-items:center;min-height:30px;margin:0;border-radius:7px;color:var(--fury-muted);font-size:13px;cursor:pointer; }
+.share-method-choices input { position:absolute;inset:0;width:100%;height:100%;min-height:0;margin:0;padding:0;border:0;opacity:0;cursor:pointer; }
+.share-method-choices label:has(input:checked) { background:color-mix(in srgb,var(--fury-text) 8%,transparent);color:var(--fury-text); }
+.share-method-choices label:has(input:focus-visible) { outline:2px solid var(--fury-gold);outline-offset:-2px; }
+#share-method-description { display:block;margin-top:4px;color:var(--fury-muted);font-size:12px; }
 .fury-share-method-panel,.fury-share-common { min-width:0;padding-top:16px;margin-top:8px;border-top:1px solid var(--fury-border); }
 .fury-share-method-panel[hidden] { display:none!important; }
 html.fury-redesign.fury-settings-roomy .share-option-row { padding:16px 0!important;gap:18px!important;border-radius:0!important; }

@@ -39,8 +39,8 @@ function createJsonWriter({ workerPath, logger = console } = {}) {
             const pending = callbacks.get(message.id);
             if (pending) {
                 callbacks.delete(message.id);
-                if (message.error) failure ||= new Error('JSON persistence did not complete.');
-                try { pending.callback?.(message.error || null, message.error ? undefined : message.publication); }
+                if (message.error && pending.durable) failure ||= new Error('JSON persistence did not complete.');
+                try { pending.callback?.(message.error || null, message.error ? undefined : message); }
                 catch { failure ||= new Error('JSON persistence acknowledgement failed.'); }
                 settled();
             }
@@ -60,18 +60,42 @@ function createJsonWriter({ workerPath, logger = console } = {}) {
         return next;
     }
 
-    function writeJsonOffThread(filePath, value, label = 'Storage', callback = null, { publication = false } = {}) {
+    function dispatch(message, callback, durable) {
         if (sealed) throw new Error('JSON writer is shutting down.');
         const id = ++sequence;
-        callbacks.set(id, { callback: typeof callback === 'function' ? callback : null });
-        try { ensureWorker().postMessage({
-            id,
-            filePath,
-            value,
-            label,
-            publication
-        }); } catch (error) { fail(error.message); throw error; }
+        callbacks.set(id, { callback, durable });
+        try { ensureWorker().postMessage({ ...message, id }); }
+        catch (error) { fail(error.message); throw error; }
         return id;
+    }
+
+    function writeJsonOffThread(filePath, value, label = 'Storage', callback = null, { publication = false } = {}) {
+        return dispatch({ filePath, value, label, publication }, (error, reply) => {
+            if (typeof callback === 'function') callback(error, reply?.publication);
+        }, true);
+    }
+
+    function writeSessionSnapshot(filePath, snapshot, expectedStamp, callback) {
+        dispatch({ filePath, snapshot, expectedStamp, label: 'SessionStore', operation: 'saveSessions' }, (error, reply) => {
+            callback(error, reply?.publication, reply?.transientKeys);
+        }, true);
+    }
+
+    function request(message) {
+        return new Promise((resolve, reject) => {
+            dispatch(message, (error, reply) => {
+                if (error) reject(new Error(error));
+                else resolve(reply.result);
+            }, false);
+        });
+    }
+
+    function projectSessionHistory(filePath, snapshot, revision, options) {
+        return request({ filePath, snapshot, revision, options, label: 'SessionHistory', operation: 'projectSessions' });
+    }
+
+    function readSessionBatch(filePath, source, cursor) {
+        return request({ filePath, source, cursor, label: 'SessionHistory', operation: 'readSessions' });
     }
 
     function drain() {
@@ -90,7 +114,7 @@ function createJsonWriter({ workerPath, logger = console } = {}) {
         closing = true;
         if (worker) await worker.terminate();
     }
-    return { writeJsonOffThread, ensureJsonWriterWorker: ensureWorker, drain, close };
+    return { writeJsonOffThread, writeSessionSnapshot, projectSessionHistory, readSessionBatch, ensureJsonWriterWorker: ensureWorker, drain, close };
 }
 
 module.exports = { createJsonWriter };

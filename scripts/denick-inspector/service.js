@@ -2,7 +2,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { createDenickCommands, parseStatCount, evaluateDenickStats, DEFAULT_DENICK_CANDIDATE_MODE } = require('../../src/denick/commands');
+const { createDenickCommands, parseStatCount, evaluateDenickStats, AUTO_DENICK_SINGLE_STAT_VERIFY_LIMIT,
+    DEFAULT_DENICK_CANDIDATE_MODE } = require('../../src/denick/commands');
 const { createHypixelApiClient } = require('../../features/hypixel_api_client');
 const { BoundedTtlMap } = require('../../src/util/bounded_ttl_map');
 const { getDataDir } = require('../../src/storage/runtimePaths');
@@ -27,9 +28,10 @@ function readSavedKeys(directory = getDataDir()) {
     aurora: labels['aurora api key'] || labels.aurora || '' };
 }
 
-function validateSettings(raw = {}) {
+function validateSettings(raw = {}, targets = {}) {
     const result = {};
-    for (const [key, fallback] of Object.entries(DEFAULTS)) {
+    const defaults = Object.keys(targets).length === 1 ? { ...DEFAULTS, verifyLimit: AUTO_DENICK_SINGLE_STAT_VERIFY_LIMIT } : DEFAULTS;
+    for (const [key, fallback] of Object.entries(defaults)) {
         if (key === 'candidateMode') {
             result[key] = raw[key] === undefined ? fallback : raw[key] === 'union' ? 'union' : 'intersection';
             continue;
@@ -110,7 +112,7 @@ function createInspector({ axios, readKeys = readSavedKeys, now = Date.now } = {
             getRealNameFromSkin: () => null, isMinecraftUsername: () => true, appendDenickHistory() {}, parseDenickFilters: () => ({}) });
     }
     async function fetchDiscovery(raw) {
-        const targets = validateTargets(raw.targets), settings = validateSettings(raw.settings);
+        const targets = validateTargets(raw.targets), settings = validateSettings(raw.settings, targets);
         if (!keys.aurora) throw new Error('Aurora key is missing in statmod_key.txt.');
         const lists = [];
         const transport = { get: async (url, options) => {
@@ -143,9 +145,10 @@ function createInspector({ axios, readKeys = readSavedKeys, now = Date.now } = {
         return analyze({ targets, settings });
     }
     async function analyze(raw) {
-        const targets = validateTargets(raw.targets), settings = validateSettings(raw.settings);
+        const targets = validateTargets(raw.targets), settings = validateSettings(raw.settings, targets);
         if (!discovery) return { ...info(), targets, settings, rows: [], lists: [], outcome: 'Fetch Aurora lists to begin.', events: [] };
         const events = [];
+        let earlyMatchName = null;
         const result = await commands({ get: async url => {
             const stat = new URL(url).pathname.split('/').at(-1);
             const list = discovery.lists.find(item => item.stat === stat);
@@ -154,7 +157,8 @@ function createInspector({ axios, readKeys = readSavedKeys, now = Date.now } = {
         } }, async name => {
             const cached = cachedProfile(name);
             return cached ? proxyProfile(cached.player) : { error: true, errorType: 'inspector_not_verified' };
-        }).findDenickCandidatesByStats(targets, { ...settings, onTrace: event => events.push(event) });
+        }).findDenickCandidatesByStats(targets, { ...settings, prioritizeOverlap: true,
+            onPossibleMatch: candidate => { earlyMatchName = candidate.name; }, onTrace: event => events.push(event) });
         const shortlist = events.find(event => event.type === 'shortlist')?.names || [];
         const priorities = new Map((events.find(event => event.type === 'shortlist')?.ranking || []).map(candidate => [candidate.name, candidate]));
         const verification = new Map(events.filter(event => event.type === 'verification').map(event => [event.name, event]));
@@ -203,8 +207,10 @@ function createInspector({ axios, readKeys = readSavedKeys, now = Date.now } = {
                     : !combined ? result.candidates.slice(0, 3).some(candidate => candidate.name === key) ? 'Would show a possible match' : 'Not in the suggestions shown'
                     : result.complete && result.candidates.length === 1 && result.candidates[0].name === key ? 'Would show a confirmed match'
                         : result.candidates.slice(0, 3).some(candidate => candidate.name === key) ? 'Would show a possible match; not confirmed' : 'Would not confirm this player';
+            if (earlyMatchName === key) row.chatStatus = `Would show an early possible match. ${result.error ? 'Lookup remains unfinished' : row.chatStatus}.`;
         }
-        const experimental = settings.candidateMode !== DEFAULTS.candidateMode || Object.keys(DEFAULTS).some(key => settings[key] !== DEFAULTS[key]);
+        const defaults = validateSettings(undefined, targets);
+        const experimental = Object.keys(defaults).some(key => settings[key] !== defaults[key]);
         const prefix = experimental ? 'Experiment' : 'Current proxy';
         const outcome = result.error ? 'Proxy lookup cannot finish until the required profiles are verified.'
             : !combined ? `${result.singleStat ? `${result.singleStat.primaryCount} match(es) within ${result.singleStat.primaryRange} below; ${result.singleStat.expanded ? `expanded to ${result.singleStat.range} below` : 'not expanded'}. ` : ''}${result.candidates.length > 3

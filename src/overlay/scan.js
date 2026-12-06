@@ -1,6 +1,7 @@
 'use strict';
 
 const { getBedwarsScanStats, formatBedwarsScanLine, formatSkywarsScanLine } = require('../stats/scanLine');
+const { isAuroraProfileMissing } = require('../stats/lookupStatus');
 
 // Scan runner extracted from proxy.js. Performs the per-game /scan workflow:
 // collect candidate names from the lobby/roster, bulk-fetch Hypixel + Urchin
@@ -120,6 +121,7 @@ function createScanRunner(deps) {
         }
 
         let results = [];
+        let incomplete = false;
         const batchSize = 5;
         const getCachedPlayerProfile = typeof context.getCachedPlayerProfile === 'function'
             ? context.getCachedPlayerProfile
@@ -272,6 +274,7 @@ function createScanRunner(deps) {
             const denickResult = target.denickResult || getKnownDenickResult(name);
             const knownDenickedAs = String(denickResult?.realName || target.realName || '').trim();
             let builtRow = null;
+            if (!profile) incomplete = true;
             if (profile) {
                 const data = profile.data;
                 const p = data.player;
@@ -294,6 +297,11 @@ function createScanRunner(deps) {
                 const uTag = data.urchin?.tag || '';
 
                 const lookupFailed = Boolean(data.lookupFailed);
+                if (lookupFailed) incomplete = true;
+                if (isAuroraProfileMissing(data)) {
+                    noteResolvedForShare(name, null);
+                    return;
+                }
                 // A nick the rest of the proxy already settled (tab stats,
                 // pregame chat, a previous scan) stays a nick here even if
                 // this scan's own lookup came back empty - a nick's name is
@@ -334,14 +342,17 @@ function createScanRunner(deps) {
                         || tagThreat
                         || nickedThreat;
                 } else {
-                    const { stars, fkdr, wlr, ws } = getBedwarsScanStats(p);
+                    const { stars, fkdr, wlr, ws } = data.bedwarsSummary || getBedwarsScanStats(p);
+                    const reportedWinstreak = data.bedwarsSummary ? ws : p.stats?.Bedwars?.winstreak;
                     stats = {
                         stars,
-                        starThreat: stars >= state.threatConfig.minStars,
+                        starThreat: Number.isFinite(stars) && stars >= state.threatConfig.minStars,
                         fkdr,
-                        fkdrThreat: fkdr >= state.threatConfig.minFkdr,
+                        fkdrThreat: Number.isFinite(fkdr) && fkdr >= state.threatConfig.minFkdr,
                         wlr,
-                        ws,
+                        ws: data.statsProvider
+                            ? (Number.isFinite(reportedWinstreak) && reportedWinstreak >= 0 ? reportedWinstreak : null)
+                            : ws,
                         sortValue: fkdr
                     };
                     isThreat = lookupFailed || stats.fkdrThreat || tagThreat || nickedThreat || stats.starThreat;
@@ -387,6 +398,7 @@ function createScanRunner(deps) {
                 try { await scanPlayer(target); }
                 catch (error) {
                     if (!isStillActive()) return;
+                    incomplete = true;
                     noteResolvedForShare(target.name, null);
                     console.error('[Scan] Player lookup failed:', error?.message || error);
                 }
@@ -405,6 +417,7 @@ function createScanRunner(deps) {
                     at: Date.now(),
                     gameMode: scanGameMode,
                     gameSessionId: context.gameSessionId ?? null,
+                    incomplete,
                     results: []
                 });
             }
@@ -429,6 +442,7 @@ function createScanRunner(deps) {
                 at: Date.now(),
                 gameMode: scanGameMode,
                 gameSessionId: context.gameSessionId ?? null,
+                incomplete,
                 results: results.slice()
             });
         }

@@ -30,7 +30,6 @@ function mount({document,node,button}){
     const sharing=$('.share-settings-module'),preferences=node('div','fury-share-preferences'),preview=node('div','fury-share-preview'),shareBody=node('div','fury-share-body');
     sharing.querySelectorAll(':scope >.share-option-row').forEach(row=>preferences.append(row));
     const summaryInput=preferences.querySelector('#share-tags-team-summary'),methodRow=summaryInput.closest('.share-option-row');
-    summaryInput.setAttribute('aria-label','Use team summaries');
     const individualOptions=node('section','fury-share-method-panel'),commonOptions=node('section','fury-share-common');
     individualOptions.id='share-individual-options';
     individualOptions.setAttribute('aria-label','Individual player options');commonOptions.setAttribute('aria-label','Common settings');
@@ -85,7 +84,7 @@ function mount({document,node,button}){
     });
     }
     upgradeNumbers();
-    // Reuse the five original inputs so loading, saving and dependencies stay intact.
+    // Reuse the original inputs so loading, saving and dependencies stay intact.
     const nicknameModule=$('.denick-settings-module');
     const nicknameHeading=$('[data-settings-subpage="denick"] .fury-category-heading');
     nicknameHeading.querySelector('h2').textContent='Nickname detection';
@@ -102,6 +101,11 @@ function mount({document,node,button}){
             ['show-denicked-real-ign','Overlay & Tab Stats','Only visible to you'],
             ['denick-chat-announcements-enabled','Announce in chat','Only visible to you'],
             ['denick-party-announce-enabled','Announce in party','Sends party chat message']
+        ]],
+        ['denick-identity-title','In-game identity',[
+            ['denick-real-ign-nametags','Show real in-game name'],
+            ['denick-real-skin','Show real skin'],
+            ['denick-real-ign-chat','Show real name in chat']
         ]]
     ];
     const nicknameGroups=nicknameSections.map(([id,title,settings])=>{
@@ -117,7 +121,12 @@ function mount({document,node,button}){
             if(description){const note=node('small','');note.textContent=description;copy.append(note);}
             input.setAttribute('aria-label',title);input.dataset.notificationLabel=title;
             label.className='switch fury-chip';
-            label.querySelector('.fury-chip-label').textContent='Enabled';
+            let caption=label.querySelector('.fury-chip-label');
+            if(!caption){
+                caption=node('span','fury-chip-label');
+                label.replaceChildren(input,caption);
+            }
+            caption.textContent='Enabled';
             const toggle=node('div','feature-toggle');toggle.append(label);
             row.append(copy,toggle);rows.append(row);
         }

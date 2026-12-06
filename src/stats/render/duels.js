@@ -2,13 +2,6 @@
 
 // Duels stat rendering: /duels card, per-mode stat rows, and the mode-nav.
 //
-// Overhauled for a scannable, single-glance layout: labeled §d▎ sections
-// (Performance / Combat / Precision), receding §7 labels so the colored
-// values carry each row, a winrate bar, and a Duels-specific ratio gradient
-// that climbs toward the mode accent instead of "error"-red. The nav collapses
-// the previous 17-line family wall to the current family expanded plus a single
-// "More" row of family buttons.
-//
 // Mirrors src/stats/render/bedwars.js + skywars.js. The factory takes:
 //   - `helpers` — createRenderHelpers output (nav button, mini card, ping badge,
 //     percent formatter)
@@ -17,23 +10,9 @@
 
 const { sendChat, getRankedName } = require('../../../features/minecraft_chat.js');
 const { formatInt, formatRatio } = require('../format.js');
-const { getDuelsRatioColor, getWinrateColor, getDuelsWinstreakColor } = require('../colors.js');
+const { getDuelsRatioColor } = require('../colors.js');
 
 const THIN_RULE = `§8§m${'-'.repeat(46)}`;
-
-function compactNumber(value) {
-    const n = Math.max(0, Number(value) || 0);
-    if (n >= 1e9) return `${(n / 1e9).toFixed(1).replace(/\.0$/, '')}B`;
-    if (n >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
-    if (n >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K`;
-    return String(n);
-}
-
-function winrateBar(ratio, width = 10) {
-    const r = Math.max(0, Math.min(1, Number(ratio) || 0));
-    const filled = Math.round(r * width);
-    return `${getWinrateColor(r)}${'█'.repeat(filled)}§8${'█'.repeat(width - filled)}`;
-}
 
 function createDuelsRender({ helpers, deps } = {}) {
     if (!helpers) throw new Error('createDuelsRender requires helpers');
@@ -79,7 +58,7 @@ function createDuelsRender({ helpers, deps } = {}) {
             'Overview',
             `/duels ${player}`,
             formatDuelsMiniCard('Duels Overall', overviewStats),
-            activeMode.id === 'overall' ? '§a' : '§8'
+            activeMode.id === 'overall' ? '§d' : '§8'
         ));
         if (currentFamily && groups.has(currentFamily)) {
             line1.extra.push({ text: `   §d${currentFamily}:  ` });
@@ -90,7 +69,7 @@ function createDuelsRender({ helpers, deps } = {}) {
                     mode.option || mode.label,
                     `/duels ${player} ${mode.short || mode.id}`,
                     formatDuelsMiniCard(`Duels ${mode.label}`, stats),
-                    mode.id === activeMode.id ? '§a' : '§8'
+                    mode.id === activeMode.id ? '§d' : '§8'
                 ));
             });
         }
@@ -116,29 +95,28 @@ function createDuelsRender({ helpers, deps } = {}) {
     }
 
     function renderDuelsModeStatRows(client, stats, mode) {
-        const isBridge = Boolean(mode && mode.family === 'The Bridge');
-        const wlrColor = getDuelsRatioColor(stats.wlr);
-        const kdrColor = getDuelsRatioColor(stats.kdr);
-        const wrColor = getWinrateColor(stats.winrate);
-        const wl = stats.losses > 0 ? stats.wins / stats.losses : stats.wins;
-        const kd = stats.deaths > 0 ? stats.kills / stats.deaths : stats.kills;
-        const bestColor = getDuelsWinstreakColor(stats.bestWs);
-
-        sendChat(client, '§d▎ §f§lPerformance');
-        sendChat(client, `  §7WLR ${wlrColor}${formatRatio(stats.wlr)}    §7KDR ${kdrColor}${formatRatio(stats.kdr)}    §7Winrate ${wrColor}${formatPercentValue(stats.winrate)}`);
-        sendChat(client, `  ${winrateBar(stats.winrate)}  §7W/L §f${formatRatio(wl)}`);
-        sendChat(client, `  §7Streak  §enow ${formatInt(stats.currentWs)}  §8·  ${bestColor}best ${formatInt(stats.bestWs)}`);
-
-        sendChat(client, '§d▎ §f§lCombat');
-        sendChat(client, `  §7Wins §a${formatInt(stats.wins)}    §7Losses §c${formatInt(stats.losses)}    §7Games §f${formatInt(stats.games)}`);
-        sendChat(client, `  §7Kills §a${formatInt(stats.kills)}    §7Deaths §c${formatInt(stats.deaths)}    §8(§f${formatRatio(kd)} K/D§8)`);
+        const isBridge = mode.family === 'The Bridge';
+        const gap = '   \u00a78\u00b7   ';
+        const stat = (label, value, color = '\u00a7f') => `\u00a77${label} ${color}${value}`;
+        sendChat(client, [
+            stat('WLR', formatRatio(stats.wlr), getDuelsRatioColor(stats.wlr)),
+            stat('KDR', formatRatio(stats.kdr), getDuelsRatioColor(stats.kdr)),
+            stat('Win Rate', formatPercentValue(stats.winrate))
+        ].join(gap));
+        sendChat(client, [
+            stat('Wins', formatInt(stats.wins)), stat('Losses', formatInt(stats.losses)), stat('Games', formatInt(stats.games))
+        ].join(gap));
+        sendChat(client, [stat('Kills', formatInt(stats.kills)), stat('Deaths', formatInt(stats.deaths))].join(gap));
+        sendChat(client, [
+            stat('Winstreak', formatInt(stats.currentWs)), stat('Best', formatInt(stats.bestWs), '\u00a76')
+        ].join(gap));
         if (isBridge) {
-            sendChat(client, `  §7Goals §b${formatInt(stats.goals)}    §7Bridge Kills §a${formatInt(stats.bridgeKills)}    §7Bridge Deaths §c${formatInt(stats.bridgeDeaths)}`);
+            sendChat(client, [
+                stat('Goals', formatInt(stats.goals), '\u00a7b'),
+                stat('Bridge Kills', formatInt(stats.bridgeKills)),
+                stat('Bridge Deaths', formatInt(stats.bridgeDeaths))
+            ].join(gap));
         }
-
-        sendChat(client, '§d▎ §f§lPrecision');
-        sendChat(client, `  §7Melee §b${formatPercentValue(stats.meleeAccuracy)}    §7Bow §b${formatPercentValue(stats.bowAccuracy)}    §7Coins §6${formatInt(stats.coins)}`);
-        sendChat(client, `  §8Damage ${compactNumber(stats.damage)} · Blocks ${compactNumber(stats.blocksPlaced + stats.blocksBroken)}`);
     }
 
     function renderDuelsStats(client, data, mode = DUELS_MODE_DEFS[0], { isCached = false } = {}) {
@@ -155,7 +133,6 @@ function createDuelsRender({ helpers, deps } = {}) {
         sendChat(client, `§d✦ §lDUELS  §r§7${modeLabel}  §8·  ${name}${avgPingBadge(data)}${isCached ? '  §8(Cached)' : ''}`);
         renderStatsMetaBlock(client, data);
         renderDuelsModeNav(client, p.displayname, duels, activeMode);
-        sendChat(client, THIN_RULE);
 
         if (activeMode.id === 'overall') {
             const highlight = { text: '', extra: [{ text: '§7Highlights:  ' }] };
@@ -178,10 +155,26 @@ function createDuelsRender({ helpers, deps } = {}) {
             }
             if (highlight.extra.length > 1) {
                 sendChat(client, highlight);
-                sendChat(client, THIN_RULE);
             }
         }
 
+        sendChat(client, {
+            text: '',
+            extra: [{
+                text: '\u00a77[Details]',
+                hoverEvent: {
+                    action: 'show_text',
+                    value: [
+                        `\u00a77Melee Accuracy \u00a7f${formatPercentValue(stats.meleeAccuracy)}`,
+                        `\u00a77Bow Accuracy \u00a7f${formatPercentValue(stats.bowAccuracy)}`,
+                        `\u00a77Damage \u00a7f${formatInt(stats.damage)}`,
+                        `\u00a77Blocks \u00a7f${formatInt(stats.blocksPlaced + stats.blocksBroken)}`,
+                        `\u00a77Coins \u00a76${formatInt(stats.coins)}`
+                    ].join('\n')
+                }
+            }]
+        });
+        sendChat(client, THIN_RULE);
         renderDuelsModeStatRows(client, stats, activeMode);
         sendChat(client, `${THIN_RULE}`);
         sendChat(client, '§r ');

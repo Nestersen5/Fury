@@ -3,7 +3,7 @@
 // Launcher appearance only. Shares NesterTheme's local preference ownership;
 // no account data, proxy state, network requests or polling are involved.
 const STORAGE_KEY='fury-seasonal-v1';
-const DEFAULTS=Object.freeze({theme:'christmas',snow:true,edges:true,lights:true,trail:true});
+const DEFAULTS=Object.freeze({theme:'christmas',snow:true,edges:false,lights:true,trail:false});
 const LOGO='assets/launcher-themes/fury-icon-christmas.png';
 const ART='assets/launcher-themes/christmas-row.png';
 const PROTECTED_CONTENT=new Set(['input','select','textarea','img','svg','canvas','video','iframe']);

@@ -17,6 +17,7 @@ module.exports = async function verify({ page, output, profile }) {
     assert((await readText('#hypixel-key-reminder-status')).includes('Add a Hypixel'));
 
     // The simplified page keeps the main form visible and optional controls reachable.
+    assert.strictEqual(await page.$('#stats-provider'), null, 'Automatic stats sources have no picker');
     assert(await page.$eval('#key-hypixel', el => el.checkVisibility()));
     assert(!await page.$eval('#key-urchin', el => el.checkVisibility()));
     assert(!await page.$eval('#key-aurora', el => el.checkVisibility()));

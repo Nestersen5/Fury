@@ -57,6 +57,7 @@ async function run(apiAvailable) {
         activeMatchServerId: 'server', activeSessionGameKey: start.sessionKey, sessionGameFinalized: false, localDuelKey: null,
         pendingBedwarsResultPrompt: null,
         activeSessionGameEvents: [], activeSessionGameMetadata: {}, sessionTracker: tracker,
+        bedwarsTeamwipes: { active: false },
         bedwarsStatsDebug: { status: () => ({ active: false }), observeChat() {}, end() {} },
         normalizeGameEvent, eventSignature, parseGameEvents, isOwnTeamElimination,
         detectKnownKillMessageForStats: killMessages.detectKnownKillMessageForStats,
@@ -69,7 +70,7 @@ async function run(apiAvailable) {
         buildSessionRosterSnapshot: () => [{ name: 'Tester', team: 'Aqua', relation: 'self' }],
         saveCurrentMatchSnapshot: () => {}
     });
-    vm.runInContext(['appendSessionGameEvent', 'observeSessionGameChat', 'finalizeSessionGame'].map(proxyFunction).join('\n'), context);
+    vm.runInContext(['appendSessionGameEvent', 'parseLiveGameEvents', 'observeSessionGameChat', 'finalizeSessionGame'].map(proxyFunction).join('\n'), context);
     const chat = text => context.observeSessionGameChat(text);
     const session = () => store.findSession(tracker.getActiveSessionId());
 

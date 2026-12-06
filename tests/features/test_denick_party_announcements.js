@@ -12,6 +12,7 @@ const { formatSkyWarsLevel } = require('../../src/stats/format');
 const { createOverlayTagBuilder } = require('../../src/overlay/tags');
 const { buildOverlayTagComponents } = require('../../src/overlay/chat_overlay_annotation');
 const { isUrchinRequestFailed, shortUrchinStatusLabel, urchinStatusMessage } = require('../../src/stats/urchin');
+const { extractActiveBedwarsCosmetics } = require('../../scripts/test_support/auto_stats_denick');
 const { buildOverlayTags } = createOverlayTagBuilder({ compactTagName: String });
 
 // Exercise the production announcement path without starting the proxy or
@@ -54,6 +55,7 @@ function harness({ broadcast = true, local = true, mode = 'BEDWARS', lookup } = 
         markDenickAnnounced: name => announced.add(name),
         sendChat: (_, message) => { rawMessages.push(message); messages.push(extractText(message)); },
         getBedwarsScanStats, formatDenickAnnouncement, formatAutoDenickMatch,
+        extractActiveBedwarsCosmetics,
         hasTag, formatTagDescriptor, MAX_PC_LENGTH,
         buildOverlayTags, buildOverlayTagComponents, isUrchinRequestFailed, shortUrchinStatusLabel, urchinStatusMessage,
         getAutoDenickResult: nick => identities.get(nick.toLowerCase()) || null,
@@ -424,16 +426,16 @@ async function run() {
     const unavailable = harness({ lookup: async () => ({ error: true }) });
     await unavailable.context.announceSuccessfulDenick('HiddenNick', {
         realName: 'Enemy', source: 'stats', observedFinals: 1000, observedBeds: 500, finals: 990, beds: 525
-    });
+    }, { candidate: { killMessage: 'Glorious' } });
     assert.strictEqual(unavailable.messages.length, 1);
     assert(unavailable.messages[0].includes('(Enemy)') && unavailable.messages[0].includes('Stats unavailable'));
     assert(stripAnsi(unavailable.messages[0]).includes('Confirmed match:'));
     assert(!/Finals:|Beds:|detected |diff /.test(stripAnsi(unavailable.messages[0])));
-    assert(stripAnsi(unavailable.messages[0]).endsWith('| Stats unavailable right now.'));
+    assert(stripAnsi(unavailable.messages[0]).endsWith('| Stats unavailable right now. | Kill message: Glorious'));
     assert.strictEqual(unavailable.commands.length, 0);
 
     const compared = harness({ lookup: async () => ({ data: { player: {
-        stats: { Bedwars: { final_kills_bedwars: 9999, beds_broken_bedwars: 9999 } }
+        stats: { Bedwars: { final_kills_bedwars: 9999, beds_broken_bedwars: 9999, killMessage: 'random_favorite_cosmetic' } }
     } } }) });
     await compared.context.announceSuccessfulDenick('HiddenNick', {
         realName: 'Enemy', source: 'stats', observedFinals: 1000, observedBeds: 500, finals: 990, beds: 525
@@ -441,6 +443,7 @@ async function run() {
     assert.strictEqual(compared.messages.length, 1, 'keep the compact single-line result');
     const confirmation = stripAnsi(compared.messages[0]);
     assert(confirmation.startsWith('[AutoDenick] Confirmed match:'));
+    assert(confirmation.endsWith('| Kill message: Random Favorite'));
     assert(confirmation.includes('FKDR:') && confirmation.includes('WLR:') && confirmation.includes('WS:'));
     assert(!/Finals:|Beds:|detected |diff /.test(confirmation));
     assert(!confirmation.includes('9,999'), 'compare the verified candidate counts, not a later profile refresh');

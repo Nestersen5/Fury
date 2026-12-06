@@ -234,6 +234,18 @@ function findComponent(component, predicate) {
     assert.equal(delay, 2000, 'stat threats should schedule when separate FKDR threshold is met');
 }
 
+// Aurora can trigger a stat dodge, but a missing counter cannot supply a ratio.
+{
+    const h = makeHarness({ statThreats: true, minFkdr: 4, minStars: 1000 });
+    const aurora = { data: { ...statThreatProfile.data, statsProvider: 'aurora' } };
+    assert.equal(captureScheduleDelay(() => h.dodger.maybeSchedule('Sweat1', aurora)), 2000);
+    const missingDeaths = { data: { statsProvider: 'aurora', player: {
+        stats: { Bedwars: { final_kills_bedwars: 100, final_deaths_bedwars: null } }
+    } } };
+    const missing = makeHarness({ statThreats: true, minFkdr: 4, minStars: 1000 });
+    assert.equal(captureScheduleDelay(() => missing.dodger.maybeSchedule('Sweat1', missingDeaths)), null);
+}
+
 // 10b. The Urchin API developer/deprecation notice must NOT trigger a dodge.
 {
     const h = makeHarness();

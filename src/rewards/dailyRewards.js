@@ -7,6 +7,7 @@ const { ID, parsePage, pageUrl, claimUrl, cookieHeader } = require('./page');
 const text = require('./text');
 
 const PREFIX = '§6§lDaily Reward §8» ';
+const CARD_SHORTCUTS = ['/1', '/2', '/3'];
 const LINK_TEXT = 'Click the link to visit our website and claim your reward: ';
 const OWN_LINK = /^\n*Click the link to visit our website and claim your reward: https:\/\/(?:rewards\.)?hypixel\.net\/claim-reward\/([0-9a-f]{8})\n*$/;
 const OFFICIAL_URL = /^https:\/\/(?:rewards\.)?hypixel\.net\/claim-reward\/([0-9a-f]{8})$/;
@@ -59,6 +60,7 @@ function createDailyRewards({ transport, menuMonitor, sendUpstream, sendClient, 
     getSettings = () => ({}), saveSettings = () => {}, isCurrent = () => true,
     isApiPaused = () => false, now = Date.now, autoPick = rows => require('./autoPick').choose(rows) }) {
     let disposed = false, own = null, shared = null, windowId = null, click = null, bookAt = null;
+    let shortcutClaim = null;
     let worker = Promise.resolve();
     const senders = new Map(), handled = new Map();
     const settings = () => normalizeSettings(getSettings());
@@ -73,6 +75,7 @@ function createDailyRewards({ transport, menuMonitor, sendUpstream, sendClient, 
     const whose = claim => claim.sender ? `${claim.sender}'s ` : '';
 
     function clearClaim(claim) {
+        if (shortcutClaim === claim) shortcutClaim = null;
         claim?.abort.abort();
         if (claim) { claim.cookie = ''; claim.page = null; }
     }
@@ -114,12 +117,13 @@ function createDailyRewards({ transport, menuMonitor, sendUpstream, sendClient, 
 
     function picker(claim, autoFallback = false) {
         if (!live(claim) || claim.state !== 'ready') return;
+        shortcutClaim = claim;
         const page = claim.page;
         say(`§fPick one of ${claim.sender ? claim.sender + "'s" : "today's"} cards §8· §7Streak §f${page.streakScore} §8(best ${page.streakHigh})`);
         if (autoFallback) say('§7Your auto-pick model has no clear winner among these cards, so you pick.');
         page.rewards.forEach((row, index) => {
             const command = `/dailyreward claim ${claim.id} ${index + 1}`, hover = text.hover(row);
-            rich([plain(`§8 ${index + 1}. `), button(text.rarity(row.rarity) + ' ', text.color(row.rarity), 'run_command', command, hover, true),
+            rich([plain(`§7 ${CARD_SHORTCUTS[index]} `), button(text.rarity(row.rarity) + ' ', text.color(row.rarity), 'run_command', command, hover, true),
                 button(text.name(row), 'white', 'run_command', command, hover),
                 button(row.amount >= 0 ? ` x${text.amount(row.amount)}` : '', 'gray', 'run_command', command, hover),
                 plain('  '), button('[CLAIM]', 'green', 'run_command', command, hover, true)]);
@@ -173,6 +177,7 @@ function createDailyRewards({ transport, menuMonitor, sendUpstream, sendClient, 
         if (!live(claim) || claim.state !== 'ready') return;
         const page = claim.page, row = page.rewards[index];
         if (!row) { say('§cThat card does not exist.'); return; }
+        if (shortcutClaim === claim) shortcutClaim = null;
         claim.state = 'claiming'; claim.outcome = 'Claiming';
         say(`§7${automatic ? 'Auto-claiming' : 'Claiming'} ${text.legacy(row.rarity)}${text.summary(row)}§7…`);
         submit(claim, async () => {
@@ -193,6 +198,26 @@ function createDailyRewards({ transport, menuMonitor, sendUpstream, sendClient, 
             remember(handled, claim.id, claim.outcome);
             say(`§aClaimed ${text.legacy(row.rarity)}${text.summary(row)}§a${claim.sender ? ' for ' + claim.sender : ''}.`);
         });
+    }
+
+    function shortcutOffer() {
+        return shortcutClaim?.state === 'ready' && live(shortcutClaim) ? shortcutClaim : null;
+    }
+
+    function claimShortcut(message) {
+        const match = /^\/([1-3])\s*$/.exec(message);
+        if (!match) return false;
+        const claim = shortcutOffer(), index = Number(match[1]) - 1;
+        if (!claim?.page.rewards[index]) return false;
+        begin(claim, index);
+        return true;
+    }
+
+    function completeShortcuts(input) {
+        if (!/^\/[1-3]?$/.test(input)) return [];
+        const claim = shortcutOffer();
+        if (!claim) return [];
+        return CARD_SHORTCUTS.slice(0, claim.page.rewards.length).filter(command => command.startsWith(input));
     }
 
     function observeClient(data, meta) {
@@ -297,10 +322,10 @@ function createDailyRewards({ transport, menuMonitor, sendUpstream, sendClient, 
             if (claim.state !== 'ready') { say(`§7${claim.state === 'claiming' ? 'Already claiming this reward' : 'This reward was already handled: ' + claim.outcome}.`); return; }
             begin(claim, Number(choice) - 1); return;
         }
-        say('§7Usage: /dailyreward [status|open|on|off|others on|off|mode manual|auto]. Use [CLAIM] to pick a card.');
+        say('§7Usage: /dailyreward [status|open|on|off|others on|off|mode manual|auto]. Click [CLAIM] or type the command next to the card.');
     }
 
-    return { observeClient, observeServer, rewriteClientbound, command, syncSettings,
+    return { observeClient, observeServer, rewriteClientbound, command, claimShortcut, completeShortcuts, syncSettings,
         dispose() { reset(); disposed = true; },
         // Tests can await queued HTTP work without a production polling timer.
         whenIdle: async () => { let pending; do { pending = worker; await pending; } while (pending !== worker); } };

@@ -1,7 +1,12 @@
 const assert = require('assert');
-const { createHypixelApiClient } = require('../../features/hypixel_api_client.js');
+const { createHypixelApiClient, isHypixelKeyRejection } = require('../../features/hypixel_api_client.js');
 
 async function run() {
+    assert(isHypixelKeyRejection({ response: { status: 403, data: { cause: 'Invalid API key' } } }));
+    for (const response of [{ status: 403, data: '<html>Cloudflare</html>' },
+        { status: 403, data: { cause: 'Insufficient permissions' } }, { status: 429 }, { status: 503 }]) {
+        assert(!isHypixelKeyRejection({ response }));
+    }
     const calls = [];
     const client = createHypixelApiClient({
         axios: {

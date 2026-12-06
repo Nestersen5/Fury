@@ -52,20 +52,26 @@ function normalizeChatPrefixAccentHex(value, fallback = DEFAULT_CHAT_PREFIX_ACCE
 }
 
 const TAB_STATS_FIELDS = ['name', 'stars', 'tags', 'fkdr', 'kdr', 'wlr', 'finals', 'wins', 'ws', 'ping'];
+const DUELS_TAB_FIELDS = ['name', 'wlr', 'kdr', 'wins', 'ws', 'tags'];
 const TAB_STATS_DEFAULT_FIELDS = {
-    BEDWARS: ['name', 'stars', 'fkdr', 'tags', 'ws'],
-    SKYWARS: ['stars', 'name', 'wlr', 'kdr', 'tags']
+    BEDWARS: ['stars', 'name', 'fkdr', 'tags', 'ws'],
+    SKYWARS: ['stars', 'name', 'wlr', 'kdr', 'tags'],
+    DUELS: ['name', 'wlr', 'kdr', 'tags']
 };
 
 function normalizeTabStatsFields(value, mode = 'BEDWARS') {
-    const normalizedMode = mode === 'SKYWARS' ? 'SKYWARS' : 'BEDWARS';
+    const normalizedMode = mode === 'DUELS' || mode === 'SKYWARS' ? mode : 'BEDWARS';
     const unavailable = normalizedMode === 'BEDWARS' ? ['kdr'] : ['fkdr', 'finals'];
     if (!Array.isArray(value) || value.length === 0) return TAB_STATS_DEFAULT_FIELDS[normalizedMode].slice();
     const clean = value
         .map(field => String(field || '').trim().toLowerCase())
-        .filter((field, index, list) => TAB_STATS_FIELDS.includes(field) && !unavailable.includes(field) && list.indexOf(field) === index);
+        .filter((field, index, list) => (normalizedMode === 'DUELS' ? DUELS_TAB_FIELDS.includes(field) : TAB_STATS_FIELDS.includes(field) && !unavailable.includes(field)) && list.indexOf(field) === index);
     if (!clean.includes('name')) clean.unshift('name');
     return clean.length ? clean : TAB_STATS_DEFAULT_FIELDS[normalizedMode].slice();
+}
+
+function normalizeDuelsNametagStat(value, fallback) {
+    return normalizeChoice(value, ['none', 'wlr', 'kdr', 'wins', 'ws'], fallback);
 }
 
 function normalizeTabStatsLabelStyle(value, fallback = 'compact') {
@@ -147,6 +153,8 @@ const defaults = {
         bedwarsLobbyScoreboardStyle: DEFAULT_LOBBY_SCOREBOARD_STYLE,
         bedwarsLobbyScoreboardDecimals: DEFAULT_LOBBY_SCOREBOARD_DECIMALS,
         tabStatsEnabled: true,
+        tabStatsShowFirstRush: false,
+        tabStatsShowRankedFirstRush: false,
         autoScanOnGameStart: true,
         autoGamblerEnabled: false,
         quickMathsEnabled: false,
@@ -210,6 +218,7 @@ const defaults = {
         shareTagsAuto: false,
         shareTagsFancy: false,
         shareTagsTeamSummary: true,
+        shareTagsAutoMethod: false,
         shareTagsColorLocal: true,
         shareTagsMonthlyFkdr: true,
         shareTagsIncludeTagged: true,
@@ -224,7 +233,14 @@ const defaults = {
         tabStatsShowWinRatio: true,
         tabStatsBedwarsFields: TAB_STATS_DEFAULT_FIELDS.BEDWARS,
         tabStatsSkywarsFields: TAB_STATS_DEFAULT_FIELDS.SKYWARS,
+        tabStatsDuelsFields: TAB_STATS_DEFAULT_FIELDS.DUELS,
+        nametagDuelsPrefix: 'wlr',
+        nametagDuelsSuffix: 'kdr',
+        tabStatsTagDisplayMode: 'full',
         tabStatsLabelStyle: 'compact',
+        tabStatsBedwarsLabelStyle: 'compact',
+        tabStatsSkywarsLabelStyle: 'compact',
+        tabStatsDuelsLabelStyle: 'compact',
         nametagScope: 'enemies',
         nametagTeammatesEnabled: true,
         nametagTeammatesPrefix: 'none',
@@ -426,8 +442,16 @@ function saveScanSettings(scan) {
     });
 }
 
+// Missing per-game styles inherit the legacy shared setting on older installs.
+const savedFeatureDefaults = {
+    ...defaults.features,
+    tabStatsBedwarsLabelStyle: undefined,
+    tabStatsSkywarsLabelStyle: undefined,
+    tabStatsDuelsLabelStyle: undefined
+};
+
 function loadFeatureSettings() {
-    const savedFeatures = readJson(paths.features, defaults.features);
+    const savedFeatures = readJson(paths.features, savedFeatureDefaults);
     const features = {
         ...defaults.features,
         ...savedFeatures,
@@ -435,6 +459,7 @@ function loadFeatureSettings() {
         autoSaveTeammateNicknames: true,
         autoSaveSharedNicknamesEnabled: true
     };
+    delete features.statsProvider;
     delete features.nametagSourcePriority;
     Object.assign(features, require('./src/chat/lobbySpamSettings').normalizeLobbySpamSettings(features));
     features.dailyReward = require('./src/rewards/settings').normalizeSettings(features.dailyReward);
@@ -455,6 +480,7 @@ function loadFeatureSettings() {
     }
     features.bedwarsLobbyScoreboardEnabled = features.bedwarsLobbyScoreboardEnabled === true;
     features.shareTagsTeamSummary = features.shareTagsTeamSummary === true;
+    features.shareTagsAutoMethod = features.shareTagsAutoMethod === true;
     features.bedwarsLobbyScoreboardStyle = normalizeLobbyScoreboardStyle(features.bedwarsLobbyScoreboardStyle);
     features.bedwarsLobbyScoreboardDecimals = normalizeLobbyScoreboardDecimals(features.bedwarsLobbyScoreboardDecimals);
     features.autoDodgeLeaveMode = features.autoDodgeLeaveMode === 'instant' ? 'instant' : 'before_start';
@@ -483,7 +509,14 @@ function loadFeatureSettings() {
     features.tabStatsBedwarsFields = normalizeTabStatsFields(features.tabStatsBedwarsFields, 'BEDWARS');
     Object.assign(features, normalizeBedwarsTabSettings(features));
     features.tabStatsSkywarsFields = normalizeTabStatsFields(features.tabStatsSkywarsFields, 'SKYWARS');
+    features.tabStatsDuelsFields = normalizeTabStatsFields(features.tabStatsDuelsFields, 'DUELS');
+    features.nametagDuelsPrefix = normalizeDuelsNametagStat(features.nametagDuelsPrefix, 'wlr');
+    features.nametagDuelsSuffix = normalizeDuelsNametagStat(features.nametagDuelsSuffix, 'kdr');
+    features.tabStatsTagDisplayMode = normalizeNametagTagDisplayMode(features.tabStatsTagDisplayMode, 'full');
     features.tabStatsLabelStyle = normalizeTabStatsLabelStyle(features.tabStatsLabelStyle, defaults.features.tabStatsLabelStyle);
+    features.tabStatsBedwarsLabelStyle = normalizeTabStatsLabelStyle(features.tabStatsBedwarsLabelStyle, features.tabStatsLabelStyle);
+    features.tabStatsSkywarsLabelStyle = normalizeTabStatsLabelStyle(features.tabStatsSkywarsLabelStyle, features.tabStatsLabelStyle);
+    features.tabStatsDuelsLabelStyle = normalizeTabStatsLabelStyle(features.tabStatsDuelsLabelStyle, features.tabStatsLabelStyle);
     features.chatPrefixAccentHex = normalizeChatPrefixAccentHex(
         features.chatPrefixAccentHex,
         defaults.features.chatPrefixAccentHex
@@ -508,7 +541,7 @@ function loadFeatureSettings() {
 }
 
 function saveFeatureSettings(features) {
-    const current = readJson(paths.features, defaults.features);
+    const current = readJson(paths.features, savedFeatureDefaults);
     const next = { ...defaults.features, ...current, ...(features || {}) };
     const hasIncomingSidebarSetting = Object.prototype.hasOwnProperty.call(features || {}, 'bedwarsSidebarTeamColorsEnabled');
     const hasStoredSidebarSetting = Object.prototype.hasOwnProperty.call(current || {}, 'bedwarsSidebarTeamColorsEnabled');
@@ -543,6 +576,8 @@ function saveFeatureSettings(features) {
         anticheatTeamAlertsEnabled: next.anticheatTeamAlertsEnabled !== undefined ? Boolean(next.anticheatTeamAlertsEnabled) : defaults.features.anticheatTeamAlertsEnabled,
         anticheatPartyBroadcastEnabled: next.anticheatPartyBroadcastEnabled !== undefined ? Boolean(next.anticheatPartyBroadcastEnabled) : defaults.features.anticheatPartyBroadcastEnabled,
         tabStatsEnabled: Boolean(next.tabStatsEnabled),
+        tabStatsShowFirstRush: next.tabStatsShowFirstRush === true,
+        tabStatsShowRankedFirstRush: next.tabStatsShowRankedFirstRush === true,
         autoScanOnGameStart: true,
         quickMathsEnabled: next.quickMathsEnabled !== undefined
             ? Boolean(next.quickMathsEnabled)
@@ -675,6 +710,7 @@ function saveFeatureSettings(features) {
             ? Boolean(next.shareTagsFancy)
             : defaults.features.shareTagsFancy,
         shareTagsTeamSummary: next.shareTagsTeamSummary === true,
+        shareTagsAutoMethod: next.shareTagsAutoMethod === true,
         shareTagsColorLocal: next.shareTagsColorLocal !== undefined
             ? Boolean(next.shareTagsColorLocal)
             : defaults.features.shareTagsColorLocal,
@@ -712,7 +748,14 @@ function saveFeatureSettings(features) {
         tabStatsBedwarsFields: normalizeTabStatsFields(next.tabStatsBedwarsFields, 'BEDWARS'),
         ...normalizeBedwarsTabSettings(next),
         tabStatsSkywarsFields: normalizeTabStatsFields(next.tabStatsSkywarsFields, 'SKYWARS'),
+        tabStatsDuelsFields: normalizeTabStatsFields(next.tabStatsDuelsFields, 'DUELS'),
+        nametagDuelsPrefix: normalizeDuelsNametagStat(next.nametagDuelsPrefix, 'wlr'),
+        nametagDuelsSuffix: normalizeDuelsNametagStat(next.nametagDuelsSuffix, 'kdr'),
+        tabStatsTagDisplayMode: normalizeNametagTagDisplayMode(next.tabStatsTagDisplayMode, 'full'),
         tabStatsLabelStyle: normalizeTabStatsLabelStyle(next.tabStatsLabelStyle, defaults.features.tabStatsLabelStyle),
+        tabStatsBedwarsLabelStyle: normalizeTabStatsLabelStyle(next.tabStatsBedwarsLabelStyle, normalizeTabStatsLabelStyle(next.tabStatsLabelStyle)),
+        tabStatsSkywarsLabelStyle: normalizeTabStatsLabelStyle(next.tabStatsSkywarsLabelStyle, normalizeTabStatsLabelStyle(next.tabStatsLabelStyle)),
+        tabStatsDuelsLabelStyle: normalizeTabStatsLabelStyle(next.tabStatsDuelsLabelStyle, normalizeTabStatsLabelStyle(next.tabStatsLabelStyle)),
         nametagScope: normalizeNametagScope(
             next.nametagScope,
             defaults.features.nametagScope

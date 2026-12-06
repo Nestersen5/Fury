@@ -3,6 +3,27 @@
 const net = require('net');
 const { ownListener } = require('../bootstrap/shutdownResources');
 
+// A normal 1.8 chunk fits below this threshold. Large packets still use
+// compression, and the upstream connection keeps its negotiated threshold.
+const LOCAL_COMPRESSION_THRESHOLD = 256 * 1024;
+
+function configureLocalCompression(client) {
+    const write = client.write;
+    const setThreshold = client.setCompressionThreshold;
+    if (typeof setThreshold !== 'function') return;
+    client.write = function (name, data) {
+        if (name !== 'compress') return write.call(this, name, data);
+        client.write = write;
+        // minecraft-protocol installs its default immediately after writing
+        // this packet. Use the negotiated value for that first installation.
+        client.setCompressionThreshold = function () {
+            client.setCompressionThreshold = setThreshold;
+            return setThreshold.call(this, LOCAL_COMPRESSION_THRESHOLD);
+        };
+        return write.call(this, name, { ...data, threshold: LOCAL_COMPRESSION_THRESHOLD });
+    };
+}
+
 // The primary listener binds 127.0.0.1. Deliver IPv6 loopback sockets to its
 // existing protocol handler, retaining one Minecraft/HTTP application owner.
 // No wildcard bind, TCP relay or separate protocol/authentication implementation.
@@ -49,4 +70,4 @@ function ownIpv6Loopback(primary, logger = console) {
     };
 }
 
-module.exports = { ownIpv6Loopback };
+module.exports = { ownIpv6Loopback, configureLocalCompression };

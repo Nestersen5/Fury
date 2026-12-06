@@ -93,8 +93,8 @@ function mount({document,navigate,getState,startProxy,stopProxy,checkDust,invoke
  appearance.classList.add('da-appearance');
 
  // Native rows use the same concise, divided card treatment throughout settings.
- for(const selector of ['.fury-nickname-section','.fury-overlay-panel','.fury-session-appearance','.session-settings-module','.session-recap-designer','.ia-identity','.ia-preview-setting'])$$(selector).forEach(n=>n.classList.add('da-card'));
- $$('.fury-nickname-section,.fury-overlay-panel,.session-settings-module,.ds-tool-card,.auto-dodge-hero,.fury-session-appearance,.ia-identity,.ia-preview-setting').forEach(host=>{
+ for(const selector of ['.fury-nickname-section','.fury-overlay-panel','.fury-session-appearance','.session-settings-module','.session-recap-designer','.ia-preview-setting'])$$(selector).forEach(n=>n.classList.add('da-card'));
+ $$('.fury-nickname-section,.fury-overlay-panel,.session-settings-module,.ds-tool-card,.auto-dodge-hero,.fury-session-appearance,.ia-preview-setting').forEach(host=>{
   $$('small:not([id]),.note:not([id]),p:not([id])',host).filter(n=>!n.closest('.ia-live-panel,.session-recap-preview-shell')&&!n.querySelector('input,button,select')).forEach(quiet);
  });
  // Put the existing phrase editor directly on its settings page.
@@ -190,7 +190,7 @@ function mount({document,navigate,getState,startProxy,stopProxy,checkDust,invoke
   const channels=String(color).trim().replace('#','').match(/.{2}/g);
   if(channels?.length!==3)return;
   const [r,g,b]=channels.map(channel=>{const value=parseInt(channel,16)/255;return value<=.04045?value/12.92:((value+.055)/1.055)**2.4;});
-  api.style.setProperty('--da-key-ink',.2126*r+.7152*g+.0722*b>.179?'#000000':'#ffffff');
+  document.documentElement.style.setProperty('--da-key-ink',.2126*r+.7152*g+.0722*b>.179?'#000000':'#ffffff');
  }
  updateApiAccent(view.getComputedStyle(document.documentElement).getPropertyValue('--accent'));
  let reminderAccent=minecraftChat.setChatPrefixAccent(view.getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());

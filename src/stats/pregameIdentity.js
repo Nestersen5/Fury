@@ -6,11 +6,12 @@ function normalizeUuid(value) {
 }
 
 // A successful username lookup can belong to somebody else who owns that IGN.
-// Only compare valid identities; missing data and API failures prove nothing.
+// Compare the verified name owner even if the stats provider has no profile.
 function isRosterProfileMismatch(profile, rosterUuid) {
-    if (profile?.error || profile?.data?.lookupFailed || profile?.data?.isNicked) return false;
+    if (profile?.error || profile?.data?.isNicked) return false;
     const visibleUuid = normalizeUuid(rosterUuid);
-    const lookupUuid = normalizeUuid(profile?.data?.player?.uuid);
+    const lookupUuid = normalizeUuid(profile?.data?.lookupFailed
+        ? profile.data.verifiedAccountUuid : profile?.data?.player?.uuid);
     return Boolean(visibleUuid && lookupUuid && visibleUuid !== lookupUuid);
 }
 
@@ -40,6 +41,7 @@ function createPregameIdentityLookup({ lookupNick, lookupReal, getKnownDenick, g
         if (profile?.error || !profile?.data?.player || profile.data.lookupFailed || profile.data.isNicked) {
             profile = makeFallback(known.realName, {
                 lookupFailed: true,
+                errorType: profile?.errorType || profile?.data?.lookupErrorType,
                 message: profile?.message || profile?.data?.lookupErrorMessage || 'Stats for the saved account are unavailable.'
             });
         }

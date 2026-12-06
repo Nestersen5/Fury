@@ -1,5 +1,8 @@
 'use strict';
 
+const PARTY_SPLIT_WARNING_INTERVAL_MS = 10000;
+const ARRIVAL_RECHECK_INTERVAL_MS = 2500;
+
 // Join announcements plus live Tab/visible-player evidence confirm arrivals.
 // The caller supplies lobby-scoped presence and optional coordinated evidence.
 // Unreachable/incompatible peers retain the existing local arrival checks.
@@ -9,9 +12,10 @@ function createPartyArrivalCheck({ getMembers, getKnownDenick, isOwnName, sendCh
     getCoordination = () => null,
     hasCoordination = () => false,
     dismissCommand = '/partycheck dismiss',
-    setTimer = setTimeout, clearTimer = clearTimeout }) {
+    setTimer = setTimeout, clearTimer = clearTimeout, now = () => performance.now() }) {
     let active = false, timer = null, started = false, warned = false, unavailable = false;
     let initialChecked = false;
+    let nextWarningAt = -Infinity;
     const joined = new Set();
     const key = name => String(name || '').toLowerCase();
     function stop() {
@@ -21,6 +25,7 @@ function createPartyArrivalCheck({ getMembers, getKnownDenick, isOwnName, sendCh
         joined.clear();
         started = warned = unavailable = false;
         initialChecked = false;
+        nextWarningAt = -Infinity;
     }
     function enter() { stop(); active = true; }
     function setEnabled(value) {
@@ -68,6 +73,12 @@ function createPartyArrivalCheck({ getMembers, getKnownDenick, isOwnName, sendCh
             if (!unavailable) sendChat('\u00a76Party check unavailable: waiting for a confirmed party roster.');
             unavailable = true;
         } else if (evidence.missing.length || evidence.different.length) {
+            const checkedAt = now();
+            if (checkedAt < nextWarningAt) {
+                timer = setTimer(check, Math.min(ARRIVAL_RECHECK_INTERVAL_MS, nextWarningAt - checkedAt));
+                return;
+            }
+            nextWarningAt = checkedAt + PARTY_SPLIT_WARNING_INTERVAL_MS;
             sendChat(evidence.different.length
                 ? '\u00a7c\u00a7lLEAVE THIS LOBBY \u00a78- \u00a7cPARTY SPLIT DETECTED'
                 : '\u00a7c\u00a7lLEAVE THIS LOBBY \u00a78- \u00a7cPOSSIBLE PARTY SPLIT');
@@ -88,7 +99,7 @@ function createPartyArrivalCheck({ getMembers, getKnownDenick, isOwnName, sendCh
             warned = false;
             return;
         }
-        timer = setTimer(check, 2500);
+        timer = setTimer(check, ARRIVAL_RECHECK_INTERVAL_MS);
     }
     function observeChatLine(text) {
         if (!active) return;
@@ -123,4 +134,4 @@ function createPartyArrivalCheck({ getMembers, getKnownDenick, isOwnName, sendCh
     return { enter, stop, setEnabled, observeChatLine, refresh };
 }
 
-module.exports = { createPartyArrivalCheck };
+module.exports = { createPartyArrivalCheck, PARTY_SPLIT_WARNING_INTERVAL_MS };

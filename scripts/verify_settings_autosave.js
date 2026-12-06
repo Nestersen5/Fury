@@ -17,6 +17,16 @@ const target=require('./launcher_verification_target').verificationTarget('setti
   const page=await eventually(async()=>{const p=(await browser.pages()).find(p=>p.url().endsWith('/launcher.html'));assert(p);return p;},'Opening launcher');
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.waitForFunction('typeof furyDesign !== "undefined" && furyDesign && state?.viewedAccount');
+  const animationState=()=>page.$eval('#settings-animations-enabled',input=>[
+    input.checked,document.documentElement.dataset.motion,localStorage.getItem('nester-motion-v1')
+  ]);
+  assert.deepEqual(await animationState(),[true,'full',null]);
+  await page.$eval('#settings-animations-enabled',input=>input.click());
+  await page.reload();
+  await page.waitForFunction('typeof furyDesign !== "undefined" && furyDesign && state?.viewedAccount');
+  assert.deepEqual(await animationState(),[false,'reduced','reduced']);
+  await page.$eval('#settings-animations-enabled',input=>input.click());
+  assert.deepEqual(await animationState(),[true,'full','full']);
 
   await page.evaluate("activatePage('settings')");
   await page.evaluate(async()=>{
@@ -36,6 +46,101 @@ const target=require('./launcher_verification_target').verificationTarget('setti
     if(commit)el.dispatchEvent(new Event('change',{bubbles:true}));
   },{id,value,commit});
   const settled=async()=>{await page.evaluate(async()=>{await ordinarySaveChain;});await page.waitForFunction('!settingsSaveInFlight && !refreshInFlight');await page.evaluate(async()=>{await refresh();renderSettingsSaveState();});};
+  await page.evaluate("activateSettingsSubpage('denick',false)");
+  const identityCard='[aria-labelledby="denick-identity-title"]';
+  assert.deepEqual(await page.$eval(identityCard,card=>{
+    const reference=card.previousElementSibling;
+    const bounds=card.getBoundingClientRect();
+    const previous=reference.getBoundingClientRect();
+    return {
+      heading:card.querySelector('h3').textContent,
+      options:[...card.querySelectorAll('.fury-nickname-row input')].map(input=>input.id),
+      aligned:bounds.width>0 && bounds.left===previous.left && bounds.right===previous.right && bounds.top>previous.bottom,
+      sameBackground:getComputedStyle(card).backgroundColor===getComputedStyle(reference).backgroundColor
+    };
+  }),{
+    heading:'In-game identity',
+    options:['denick-real-ign-nametags','denick-real-skin','denick-real-ign-chat'],
+    aligned:true,
+    sameBackground:true
+  });
+  const identityInput=identityCard+' #denick-real-ign-chat';
+  const originalIdentityValue=await page.$eval(identityInput,input=>input.checked);
+  for(const enabled of [!originalIdentityValue,originalIdentityValue]){
+    await page.focus(identityInput);
+    await page.keyboard.press('Space');
+    await eventually(()=>assert.equal(JSON.parse(fs.readFileSync(path.join(profile,'features_config.json'),'utf8')).denickRealIgnChat,enabled),'Saving in-game identity');
+    await settled();
+  }
+  await page.evaluate("activateSettingsSubpage('display',false);furyDesign.showIngame('tablist')");
+  await page.click('[data-tablist-mode="DUELS"]');
+  assert.deepEqual(await page.$$eval('#tablist-order-list [data-tablist-order-field]', items=>items.map(item=>item.dataset.tablistOrderField)),['name','wlr','kdr','tags']);
+  assert.deepEqual(await page.$$eval('#tablist-preview-rows .ia-tab-row', rows=>rows.map(row=>Array.from(row.querySelectorAll('[data-preview-field]'),field=>field.dataset.previewField))),[['name'],['name','wlr','kdr','tags']]);
+  await page.evaluate(()=>{document.querySelector('[data-tablist-field="kdr"]').click();document.querySelector('[data-tablist-field="wins"]').click();});
+  const savedFeatures=()=>JSON.parse(fs.readFileSync(path.join(profile,'features_config.json'),'utf8'));
+  const firstRushInput='#tab-stats-show-first-rush';
+  const rankedRushInput='#tab-stats-show-ranked-first-rush';
+  for(const [selector,name,description] of [
+    [firstRushInput,'First Rush','Shows [FIRST] in Tab on maps that have first rush.'],
+    [rankedRushInput,'Strongest Team First Rush','Shows [FIRST] in Tab on the strongest enemy team, only on maps that don’t have first rush.']
+  ]){
+    const row=`.ia-first-rush-setting:has(${selector})`;
+    const tooltip=`${row} [role="tooltip"]`;
+    assert.equal(await page.$eval(selector,input=>input.getAttribute('aria-label')),name);
+    assert.equal(await page.$eval(tooltip,box=>box.textContent),description);
+    assert.equal(await page.$eval(tooltip,box=>getComputedStyle(box).visibility),'hidden');
+    await page.hover(row);
+    assert.equal(await page.$eval(tooltip,box=>getComputedStyle(box).visibility),'visible');
+    await page.hover('[data-tablist-mode="DUELS"]');
+    assert.equal(await page.$eval(tooltip,box=>getComputedStyle(box).visibility),'hidden');
+  }
+  const rushControls=()=>Promise.all([firstRushInput,rankedRushInput].map(selector=>page.$eval(selector,input=>input.checked)));
+  assert.deepEqual(await rushControls(),[false,false]);
+  for(const [selector,saved,ranked] of [
+    [rankedRushInput,false,true],[firstRushInput,true,true],
+    [rankedRushInput,true,false],[firstRushInput,false,false]
+  ]){
+    if(selector===rankedRushInput && ranked) await page.click(`label:has(> ${selector})`);
+    else { await page.focus(selector); await page.keyboard.press('Space'); }
+    await eventually(()=>{
+      const {tabStatsShowFirstRush,tabStatsShowRankedFirstRush}=savedFeatures();
+      assert.deepEqual([tabStatsShowFirstRush,tabStatsShowRankedFirstRush],[saved,ranked]);
+    },'Saving independent First Rush switches');
+    await settled();
+    assert.deepEqual(await rushControls(),[saved,ranked]);
+  }
+  await eventually(async()=>assert.deepEqual(savedFeatures().tabStatsDuelsFields,['name','wlr','tags','wins']),'Saving Duels tab layout');
+  assert(await page.$$eval('[data-tablist-mode]', buttons=>buttons.every((button,index)=>{
+    const rect=button.getBoundingClientRect();
+    return parseFloat(getComputedStyle(button).paddingLeft)>=12 &&
+      (!index || rect.left-buttons[index-1].getBoundingClientRect().right>=5);
+  })), 'Game choices have horizontal padding and gaps');
+  for(const [mode,style,key] of [
+    ['BEDWARS','full','tabStatsBedwarsLabelStyle'],
+    ['SKYWARS','compact','tabStatsSkywarsLabelStyle'],
+    ['DUELS','value','tabStatsDuelsLabelStyle']
+  ]){
+    await page.click(`[data-tablist-mode="${mode}"]`);
+    await edit('tab-stats-label-style',style);
+    await eventually(async()=>assert.equal(savedFeatures()[key],style),`Saving ${mode} label style`);
+  }
+  await settled();
+  for(const [mode,style] of [['BEDWARS','full'],['SKYWARS','compact'],['DUELS','value']]){
+    await page.click(`[data-tablist-mode="${mode}"]`);
+    assert.equal(await page.$eval('#tab-stats-label-style',control=>control.value),style);
+  }
+  await page.evaluate("furyDesign.showIngame('nametags')");
+  await page.click('[data-preview-audience="duels"]');
+  assert.equal(await page.$eval('[data-nametag-audience="duels"]', card=>card.checkVisibility()),true);
+  await edit('nametag-duels-prefix','wins');
+  await edit('nametag-duels-suffix','none');
+  await eventually(async()=>assert.deepEqual([savedFeatures().nametagDuelsPrefix,savedFeatures().nametagDuelsSuffix],['wins','none']),'Saving Duels nametag slots');
+  await settled();
+  assert.equal(await page.$eval('#nametag-duels-prefix',control=>control.value),'wins');
+  assert.equal(await page.$eval('#nametag-duels-suffix',control=>control.value),'none');
+  assert.equal(await page.$eval('#nametag-preview-prefix',preview=>preview.textContent),'2.1k');
+  assert.equal(await page.$eval('#nametag-preview-suffix',preview=>preview.textContent),'');
+  await page.evaluate('saveTestCalls.length = 0');
   await edit('key-hypixel','unfinished-key',false);
   await edit('min-fkdr','7.5');await settled();
   assert.equal(await page.evaluate('state.settings.scan.minFkdr'),7.5);

@@ -132,6 +132,26 @@ axios.post=async()=>{throw Error('External POST blocked in saved denick fixture'
         await wait(5600);
         player.write('chat', { message: '/pc fixture-outbound-control' });
         await eventually(() => assert(commands.includes('/pc fixture-outbound-control')), 'Outbound control reaches server');
+        if (broadcast && !pregame && !lateTeams && !statsUnavailable) {
+            const typed = 'Hello EnemyNick';
+            player.write('chat', { message: typed });
+            await eventually(() => assert(commands.includes(typed)), 'Typed nickname reaches the server');
+            const preserved = [
+                `SelfPlayer: ${typed}`,
+                'FriendNick: [VIP] EnemyNick: FINAL KILL!',
+                `Party > SelfPlayer: ${expected.slice('/pc '.length)}`,
+                'Party > SelfPlayer: [Denick] EnemyPlayer is nicked as EnemyNick'
+            ];
+            preserved.forEach(chat);
+            chat('EnemyNick was killed by SelfPlayer. FINAL KILL!');
+            await eventually(() => {
+                assert(messages.includes(preserved[0]));
+                assert(messages.includes('FriendPlayer: [VIP] EnemyNick: FINAL KILL!'));
+                assert(messages.includes(preserved[2]));
+                assert(messages.includes(preserved[3]));
+                assert(messages.includes('EnemyPlayer was killed by SelfPlayer. FINAL KILL!'));
+            }, 'Denick preserves typed nicknames and party announcements while rewriting game events');
+        }
         assertRunning(child);
         assert.deepEqual(broadcasts(), broadcast ? [expected] : [], 'No repeats, teammate leaks or disabled broadcasts');
         if (broadcast && !pregame && !lateTeams) {

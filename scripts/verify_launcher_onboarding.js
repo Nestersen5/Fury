@@ -19,14 +19,38 @@ const target=require('./launcher_verification_target').verificationTarget('onboa
   const page=await eventually(async()=>{const p=(await browser.pages()).find(p=>p.url().endsWith('/launcher.html'));assert(p);return p;},'Opening launcher');
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.waitForFunction('typeof furyDesign !== "undefined" && furyDesign && state?.viewedAccount');
+  assert(await page.$eval('.fury-onboarding',e=>e.hidden),'Existing signed-in players should go straight to the Dashboard');
+  await page.evaluate(()=>localStorage.setItem('fury-setup-step-v1','microsoft'));
+  await page.reload();
+  await page.waitForFunction('state?.viewedAccount');
 
   await page.evaluate(()=>{
     clearTimeout(refreshTimer);window.onboardingOriginalInvoke=ipcRenderer.invoke.bind(ipcRenderer);
     window.onboardingFixture=structuredClone(state);onboardingFixture.accountCatalog=[];onboardingFixture.viewedAccount=null;onboardingFixture.sessionHistory={sessions:[]};onboardingFixture.proxyHealth={};
+    onboardingFixture.settings.keys={};
+    window.setupCalls=[];
+    window.clientRunning=false;
     ipcRenderer.invoke=async(channel,...args)=>{
       if(channel==='state:get')return structuredClone(onboardingFixture);
       if(channel==='auth:microsoft-login'){window.onboardingUsername=args[0];return new Promise((resolve,reject)=>{window.resolveOnboarding=resolve;window.rejectOnboarding=reject;});}
       if(channel==='auth:microsoft-cancel'){window.rejectOnboarding(new Error('Microsoft sign-in cancelled.'));return true;}
+      if(channel==='api-key:test'){
+        setupCalls.push(['test',args[0].provider]);
+        return args[0].key==='fixture-key' ? {ok:true,state:'available'} : {ok:false,detail:'The provider rejected this API key.'};
+      }
+      if(channel==='settings:save-patch'){
+        setupCalls.push(['save',...Object.keys(args[0].keys)]);
+        Object.assign(onboardingFixture.settings.keys,args[0].keys);
+        return onboardingFixture.settings;
+      }
+      const target={id:'fixture',label:'Minecraft Java Edition',directory:'Minecraft test profile'};
+      if(channel==='minecraft-setup:detect')return {targets:clientRunning?[target]:[]};
+      if(channel==='minecraft-setup:list')return {targets:[target],selected:target.id};
+      if(channel==='minecraft-setup:inspect')return {...target,servers:[{name:'Fury',address:'localhost:25565'}],revision:'fixture',settingsKey:'fixture'};
+      if(channel==='minecraft-setup:add'){
+        setupCalls.push(['add',args[0].id,args[0].revision,args[0].settingsKey]);
+        return {changed:true,label:target.label};
+      }
       return onboardingOriginalInvoke(channel,...args);
     };
   });
@@ -34,7 +58,7 @@ const target=require('./launcher_verification_target').verificationTarget('onboa
   const clickText=text=>page.evaluate(text=>[...document.querySelectorAll('.fury-onboarding button')].find(b=>b.textContent===text).click(),text);
   for(const width of [1440,1024]){
     await page.setViewport({width,height:900});
-    assert(await page.$eval('.fury-onboarding',e=>e.textContent.includes('Sign in to Minecraft')));
+    assert(await page.$eval('.fury-onboarding',e=>e.textContent.includes('connect you to Hypixel with your Minecraft account')));
     await page.screenshot({path:path.join(output,`welcome-${width}.png`)});
   }
   await clickText('Sign in with Microsoft');
@@ -49,22 +73,73 @@ const target=require('./launcher_verification_target').verificationTarget('onboa
     onboardingFixture.viewedAccount=account;onboardingFixture.accountCatalog=[account];
     resolveOnboarding({ok:true,username:account.name,account});
   });
-  await page.waitForFunction('document.querySelector(".fury-onboarding").textContent.includes("ready to connect")');
-  assert.equal(await page.$$eval('.fury-onboarding-steps li',els=>els.map(e=>e.textContent.replace(/^\d+/,''))).then(x=>x.join('|')),'Multiplayer|Add Server|Server Address|Done|Join Server');
-  assert.equal(await page.$$eval('.fury-onboarding-intro',els=>els.length),0);
-  assert(!await page.$eval('.fury-onboarding',e=>/Proxy running|Stop proxy/.test(e.textContent)));
-  for(const width of [1440,1024]){
-    await page.setViewport({width,height:900});
-    assert(await page.$eval('.fury-onboarding',e=>e.scrollWidth<=e.clientWidth+1));
-    await page.screenshot({path:path.join(output,`ready-${width}.png`)});
+  const waitHeading=text=>page.waitForFunction(text=>document.querySelector('#fury-setup-title')?.textContent===text,{},text);
+  const snap=async name=>{
+    for(const width of [1440,1024]){
+      await page.setViewport({width,height:780});
+      assert(await page.$eval('.fury-onboarding',e=>e.scrollWidth<=e.clientWidth+1));
+      await page.waitForFunction(()=>[...document.querySelectorAll('.fury-onboarding img')].every(img=>img.complete&&img.naturalWidth));
+      await page.screenshot({path:path.join(output,`${name}-${width}.png`)});
+    }
+  };
+  await waitHeading('Hypixel API key');
+  assert.equal(await page.$eval('.fury-setup-link',e=>e.href),'https://developer.hypixel.net/dashboard/');
+  await snap('hypixel');
+  await page.type('#fury-setup-api-key','invalid-key');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>document.querySelector('.fury-setup-status').textContent.includes('rejected'));
+  assert.deepEqual(await page.evaluate('setupCalls'),[['test','hypixel']]);
+  await page.$eval('#fury-setup-api-key',e=>{e.value='fixture-key';});
+  await clickText('Submit');
+  await waitHeading('Urchin API key');
+  assert.deepEqual(await page.evaluate('setupCalls'),[['test','hypixel'],['test','hypixel'],['save','hypixel']]);
+  await snap('urchin');
+  await clickText('Back');
+  await waitHeading('Hypixel API key');
+  await clickText('Continue with saved key');
+  await clickText('Skip for now');
+  await waitHeading('Aurora API key');
+  assert.equal(await page.evaluate(()=>localStorage.getItem('fury-setup-step-v1')),'aurora');
+  assert.equal(await page.$eval('.fury-setup-link',e=>e.href),'https://discord.com/oauth2/authorize?client_id=1244205279697174539');
+  assert(await page.$eval('.fury-setup-example-aurora img',e=>Boolean(e.alt)));
+  await snap('aurora');
+  await clickText('Skip for now');
+  await waitHeading('Add Fury servers');
+  await snap('minecraft');
+  await clickText('Add Fury servers');
+  if(process.platform==='win32'){
+    await page.waitForFunction(()=>document.querySelector('#minecraft-setup-dialog .da-minecraft-status').textContent.includes('not running'));
+    assert(await page.$eval('#minecraft-setup-add',e=>e.disabled));
+    await page.evaluate(()=>{clientRunning=true;});
+    await page.click('#minecraft-setup-detect');
   }
-  await page.evaluate(()=>{onboardingFixture.proxyHealth={connectedAccount:'Nestersen',connectionReady:true};});await page.evaluate('refresh()');await page.evaluate('refresh()');
+  await page.waitForFunction(()=>!document.querySelector('#minecraft-setup-add').disabled);
+  await page.click('#minecraft-setup-add');
+  await page.waitForFunction(()=>!document.querySelector('#minecraft-setup-dialog').open);
+  await clickText('Finish setup');
   await page.waitForFunction('document.querySelector(".fury-onboarding").hidden');
-  assert(await page.$eval('.fury-connection-strip',e=>e.checkVisibility()));
+  assert.equal(await page.evaluate(()=>localStorage.getItem('fury-setup-step-v1')),'done');
+  assert.deepEqual(await page.evaluate('setupCalls.at(-1)'),['add','fixture','fixture','fixture']);
+  await page.evaluate(async()=>{
+    onboardingFixture.viewedAccount=null;
+    await refresh();
+  });
+  await waitHeading('Sign in with Microsoft');
+  assert(await page.$eval('.da-dashboard-start',e=>e.checkVisibility()),'Returning players can still use the Dashboard when signed out');
+  await page.evaluate(async()=>{
+    onboardingFixture.viewedAccount=onboardingFixture.accountCatalog[0];
+    await refresh();
+  });
+  await page.evaluate(()=>[...document.querySelectorAll('button')].find(e=>e.textContent==='Open setup guide').click());
+  await waitHeading('Sign in with Microsoft');
+  await clickText('Continue');
+  await waitHeading('Hypixel API key');
   await page.evaluate(()=>{onboardingFixture.viewedAccount=null;onboardingFixture.accountCatalog=[];onboardingFixture.proxyHealth={};});await page.evaluate('refresh()');
   await clickText('Sign in with Microsoft');await page.evaluate(()=>rejectOnboarding(new Error('Microsoft is temporarily unavailable.')));
   await page.waitForFunction('document.querySelector(".fury-onboarding").textContent.includes("Try again")');
-  assert.deepEqual(errors,[]);console.log('PASS onboarding welcome, code copy/cancel, profile completion, one Minecraft stepper, connection completion, error recovery and responsive layouts');
+  await page.reload();
+  await waitHeading('Hypixel API key');
+  assert.deepEqual(errors,[]);console.log('PASS first-run onboarding, code copy and cancel, key validation and saving, skipping, Minecraft setup, reopening, resume after reload, sign-in retry and responsive layouts');
  target.record();
  }finally{if(browser)await browser.disconnect();await stopChild(child);}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -3,7 +3,10 @@
 Click **Daily Reward** at Hypixel's Delivery Man. Fury loads the official reward
 page in the background, closes the menu/book, and lists the cards in Minecraft
 chat. Each card shows its rarity, name and amount, with a description on hover.
-Click **[CLAIM]** beside the card you want. Manual selection is the default.
+Click **[CLAIM]** beside the card you want or type its shortcut (`/1`, `/2`, or
+`/3`). Manual selection is the default. Shortcuts apply to the most recently
+shown card list and disappear from tab completion as soon as a claim starts.
+Use `/dailyreward open` to bring your waiting cards back into focus.
 
 The account must be allowed to skip the ad. If the page says the ad cannot be
 skipped, Fury offers the original browser link instead. Fury never plays an ad,
@@ -19,7 +22,7 @@ Shared links always require manual selection, including in auto mode.
 | `/dailyreward status` | Show settings and the last reward outcome. |
 | `/dailyreward on` / `off` | Enable or disable the feature. |
 | `/dailyreward others on` / `off` | Enable or disable buttons on other players' links. |
-| `/dailyreward mode manual` | Require a [CLAIM] click for every card. |
+| `/dailyreward mode manual` | Let you pick a card with [CLAIM] or its shortcut. |
 | `/dailyreward mode auto` | Use the ported preference model for your own future offers. |
 
 Auto mode uses the same preference model as the desktop injectable. It chooses

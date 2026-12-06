@@ -4,6 +4,7 @@
 const colors = require('../../stats/colors');
 const {closestLegacyChatColor} = require('../../../features/minecraft_chat');
 const {formatBedwarsPrestige,formatSkyWarsLevel} = require('../../stats/format');
+const {formatTabTags} = require('../../stats/tagDisplay');
 const {appendGeneratorRowToFooter,getBedwarsGeneratorStats} = require('../../session/bedwarsGeneratorSchedule');
 const {buildLobbyBoard,splitRow,normalizeLobbyScoreboardStyle,normalizeLobbyScoreboardDecimals} = require('../../scoreboard/lobbyBoard');
 const palette = {0:'#000000',1:'#0000aa',2:'#00aa00',3:'#00aaaa',4:'#aa0000',5:'#aa00aa',6:'#ffaa00',7:'#aaaaaa',8:'#555555',9:'#5555ff',a:'#55ff55',b:'#55ffff',c:'#ff5555',d:'#ff55ff',e:'#ffff55',f:'#ffffff'};
@@ -40,14 +41,18 @@ const samples = [
     {name:'DemoPlayer_',team:'b',letter:'A',stars:24,fkdr:'1.98',ws:'0'},
     {name:'SecondSample',team:'9',letter:'B',stars:16,fkdr:'0.04',ws:'1'},
     {name:'ThirdSample7',team:'a',letter:'G',stars:11,fkdr:'0.18',ws:'0'},
-    {name:'AlisonSmith',team:'c',letter:'R',stars:1347,fkdr:'7.44',ws:'0',tags:'CF'},
+    {name:'AlisonSmith',team:'c',letter:'R',stars:1347,fkdr:'7.44',ws:'0',tags:[{source:'Urchin',value:'Confirmed Cheater'}]},
     {name:'oFourthDemo',team:'e',letter:'Y',stars:168,fkdr:'1.60',ws:'0'}
 ].map((p,i)=>({...p,kdr:['2.08','0.71','1.72','8.42','3.15'][i],wlr:['1.21','0.38','0.96','3.82','1.82'][i],dailyfkdr:'2.61',weeklyfkdr:'3.44',monthlyfkdr:'3.09',finals:'4120',wins:'945',guild:i===3?'FURY':'',ping:`${42+i*12}ms`}));
 
-function renderTab({document,layout,mode,style,enabled,footerSettings}) {
+function renderTab({document,layout,mode,style,enabled,tagDisplayMode,footerSettings}) {
     const target=document.getElementById('tablist-preview-rows');
     const compact={fkdr:'F',dailyfkdr:'D.F',weeklyfkdr:'W.F',monthlyfkdr:'M.F',kdr:'K',wlr:'W',finals:'FK',wins:'WIN',ws:'WS',ping:'P'};
     const full={...compact,fkdr:'FKDR',dailyfkdr:'DAILY FKDR',weeklyfkdr:'WEEKLY FKDR',monthlyfkdr:'MONTHLY FKDR',kdr:'KDR',wlr:'WLR',finals:'FINALS',wins:'WINS',ping:'PING'};
+    if(mode==='DUELS'){
+        Object.assign(compact,{wlr:'WLR',kdr:'KDR',wins:'W'});
+        Object.assign(full,{wlr:'WLR',kdr:'KDR',wins:'WINS',ws:'WINSTREAK'});
+    }
     const fields=enabled?layout:['name'];
     const attached=fields[0]==='name' && fields[1]==='stars';
     // Count the same padded identity and separators as the runtime's 88-character
@@ -57,19 +62,26 @@ function renderTab({document,layout,mode,style,enabled,footerSettings}) {
     const width=text=>plain(text).split('').reduce((sum,c)=>sum+(c===' '?4:'!.,:;i|'.includes(c)?2:"'`l".includes(c)?3:'[](){}tfI'.includes(c)?4:'"*<>'.includes(c)?5:6),0);
     const identities=samples.map((p,i)=>`${mode==='BEDWARS'?p.letter+' ':''}${p.name}${attached?' '+plain(stars[i]):''}`);
     const identityWidth=Math.max(138,...identities.map(width));
-    target.innerHTML=samples.map((p,i)=>{
+    target.innerHTML=(mode==='DUELS'?[samples[0],samples[3]]:samples).map((p,i)=>{
         const star=formatted(stars[i]);
-        const parts=fields.map(field=>{
+        const tags=formatTabTags(p.tags,tagDisplayMode);
+        const rowFields=mode==='DUELS'&&i===0?['name']:fields;
+        const parts=rowFields.map(field=>{
+            if(mode==='BEDWARS' && field==='ws' && Number(p.ws)<=0) return null;
             let value='';
-            if(field==='name')value=`<span class="ia-tab-team-prefix">${mc(p.letter,p.team)}</span>${mc(p.name,p.team)}`+(attached?`<span class="ia-tab-prestige">${star}</span>`:'');
+            if(field==='name')value=(mode==='DUELS'?'':`<span class="ia-tab-team-prefix">${mc(p.letter,p.team)}</span>`)+mc(p.name,p.team)+(attached?`<span class="ia-tab-prestige">${star}</span>`:'');
             else if(field==='stars')value=attached?'':star;
-            else if(field==='tags')value=p.tags?mc(p.tags,'d'):'';
+            else if(field==='tags')value=formatted(tags);
             else if(field==='guild')value=p.guild?mc(`[${p.guild}]`,'b'):'';
+            else if(mode==='DUELS'){
+                const color=['wlr','kdr'].includes(field)?colors.getDuelsRatioColor(p[field]).slice(-1):statColor(field,p[field]);
+                value=(style==='value'?'':mc(`${(style==='full'?full:compact)[field]} `,'7'))+mc(p[field],color);
+            }
             else value=(style==='value'?'':mc(`${(style==='full'?full:compact)[field]}: `))+mc(p[field],statColor(field,p[field]));
-            const text=field==='name'?identities[i]+' '.repeat(Math.max(0,Math.ceil((identityWidth-width(identities[i]))/4))):field==='stars'?plain(stars[i]):field==='tags'?(p.tags||''):field==='guild'?`[${p.guild}]`:(style==='value'?'':`${(style==='full'?full:compact)[field]}: `)+p[field];
+            const text=field==='name'?identities[i]+' '.repeat(Math.max(0,Math.ceil((identityWidth-width(identities[i]))/4))):field==='stars'?plain(stars[i]):field==='tags'?plain(tags):field==='guild'?`[${p.guild}]`:(style==='value'?'':`${(style==='full'?full:compact)[field]}: `)+p[field];
             return value?{field,text,html:`<span class="ia-tab-field" data-preview-field="${field}">${value}</span>`}:null;
         }).filter(Boolean);
-        while(parts.length>1&&parts.map(part=>part.text).join(' | ').length>88){
+        while(mode!=='DUELS'&&parts.length>1&&parts.map(part=>part.text).join(' | ').length>88){
             const removable=parts.map(part=>part.field).lastIndexOf('name')===parts.length-1?parts.length-2:parts.length-1;
             parts.splice(Math.max(0,removable),1);
         }
@@ -110,7 +122,19 @@ function mount({document}) {
         return label;
     };
     const row=(title,id,description)=>{const r=el('div','ia-setting-row'),copy=el('div');copy.append(el('h3','',title));if(description)copy.append(el('p','',description));r.append(copy,binary(id,title));return r;};
-    const master=$('.tablist-master');master.replaceChildren(row('Tab stats','tab-stats-enabled'));
+    const firstRushRow = (title, id, explanation) => {
+        const setting = row(title, id);
+        const description = el('span', 'ia-first-rush-tooltip', explanation);
+        description.id = `${id}-description`;
+        description.setAttribute('role', 'tooltip');
+        setting.classList.add('ia-first-rush-setting');
+        setting.append(description);
+        setting.querySelector('input').setAttribute('aria-describedby', description.id);
+        return setting;
+    };
+    const master=$('.tablist-master');master.replaceChildren(row('Tab stats','tab-stats-enabled'),
+        firstRushRow('First Rush', 'tab-stats-show-first-rush', 'Shows [FIRST] in Tab on maps that have first rush.'),
+        firstRushRow('Strongest Team First Rush', 'tab-stats-show-ranked-first-rush', 'Shows [FIRST] in Tab on the strongest enemy team, only on maps that don’t have first rush.'));
     binary('tab-resources-enabled','Resource totals');
     binary('tab-phases-enabled','Phase timers');
     $('.tablist-designer').prepend(master);
@@ -177,7 +201,8 @@ function mount({document}) {
     const group=el('section','ia-player-groups');group.append(el('h3','ia-section-title','Player groups'),tabs);
     controls.append(group);
     $$('.nametag-audience-card').forEach(card=>{
-        const key=card.dataset.nametagAudience;card.querySelector('.nametag-audience-head').replaceChildren(row(`Custom nametags for ${key}`,`nametag-${key}-enabled`));
+        const key=card.dataset.nametagAudience;
+        if(key!=='duels')card.querySelector('.nametag-audience-head').replaceChildren(row(`Custom nametags for ${key}`,`nametag-${key}-enabled`));
         card.querySelectorAll('.nametag-fallback-slot').forEach(label=>{[...label.childNodes].filter(n=>n.nodeType===3).forEach(n=>n.textContent='If unavailable, use');});
         group.append(card);
     });
@@ -186,10 +211,7 @@ function mount({document}) {
     rename('#nametag-preview-primary','Stats available');rename('#nametag-preview-fallback','Stats unavailable');
     rename('.nametag-preview-mode >span','Preview data');
 
-    const names=$('.fury-ingame-pane[data-ingame="colors"]');const identity=el('section','ia-identity');identity.append(el('h3','ia-section-title','Real identity'));
-    const identityPanel=el('div','ia-panel');
-    for(const [id,title] of [['denick-real-ign-nametags','Show real in-game name'],['denick-real-skin','Show real skin'],['denick-real-ign-chat','Show real name in chat']]) identityPanel.append(row(title,id));
-    identity.append(identityPanel,el('p','ia-note','For players identified by nickname detection.'));
+    const names=$('.fury-ingame-pane[data-ingame="colors"]');
     const event=el('section','ia-preview-setting ia-event-setting'),score=el('section','ia-preview-setting');
     event.append(row('BedWars event text color','accent-bedwars-event-labels-enabled','Use the closest Minecraft color to your accent.'));
     score.append(row('Enhanced scoreboard','bedwars-sidebar-team-colors-enabled','Color-coded BedWars teams.'));
@@ -217,7 +239,7 @@ function mount({document}) {
     lobby.append(lobbySettings,lobbyPanel);
     $('.fury-ingame-pane[data-ingame="scoreboard"]')?.replaceChildren(lobby,score);
     // Last: this detaches the original options card the controls above came from.
-    names.replaceChildren(identity,event);
+    names.replaceChildren(event);
     let lobbyPreviewKey='';
     function updateLobbyPreview(){
         const enabled=$('#bedwars-lobby-scoreboard-enabled').checked,style=normalizeLobbyScoreboardStyle(styleSelect.value);

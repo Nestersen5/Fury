@@ -121,7 +121,7 @@ does not establish public distribution trust.
 
 ## Automation dependency ownership
 
-NameMC lookup/history is no longer a Fury feature. No separate Chrome/Chromium
+Username history uses Crafty's API. No separate Chrome/Chromium
 browser is prepared or distributed. Puppeteer is development-only for existing
 launcher/UI verification; it and its browser downloads must not enter any
 application payload. `scripts/verify_no_browser.js` enforces that boundary after

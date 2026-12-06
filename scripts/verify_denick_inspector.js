@@ -29,7 +29,8 @@ const { unusedPorts, startChild, stopChild, assertRunning, eventually, cleanEnvi
         assert.equal(await page.$eval('#singleStatFallbackRange', node => node.value), '200');
         assert.equal(await page.$eval('#bedsGapAllowancePercent', node => node.value), '25');
         assert.equal(await page.$eval('#lookupLimit', node => node.value), '50');
-        assert.equal(await page.$eval('#verifyLimit', node => node.value), '25');
+        assert.equal(await page.$eval('#verifyLimit', node => node.value), '');
+        assert.equal(await page.$eval('#verifyLimit', node => node.placeholder), 'Auto (5 or 25)');
         assert((await page.$eval('#connection', node => node.textContent)).includes('OFFLINE FIXTURE'));
         assert((await page.$eval('#usage', node => node.textContent)).includes('Hypixel 0'));
         assert.deepEqual(await page.$$eval('link[rel=stylesheet]', nodes => nodes.filter(node => !node.sheet).map(node => node.href)), []);

@@ -78,8 +78,14 @@ function formatTagBadges(tags) {
 }
 
 // Tab badges retain Urchin's provider color.
-function formatTabTags(tags) {
-    return groupTags(tags).map(group => `§d[${group.label}]`).join(' ');
+function formatTabTags(tags, tagDisplayMode = 'full') {
+    return groupTags(tags).map(group => {
+        if (tagDisplayMode === 'acronyms' && group.label === styles.replays[0]) return '§e[R]';
+        const label = tagDisplayMode === 'acronyms'
+            ? clean(formatNametagTagValue(group.reports[0].value, { tagDisplayMode, compactTagName: () => group.label }))
+            : group.label;
+        return `§d[${label}]`;
+    }).join(' ');
 }
 
 function tagDetailLines(name, tags = null, { source = '' } = {}) {

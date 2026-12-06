@@ -212,39 +212,28 @@ function runHistory(fixture, baselineDirectory = null) {
 }
 
 function catalogReader(read, cached) {
-    const { buildAccountCatalog, normalizeAccount } = require(path.join(ROOT, 'src/accounts/launcherAccounts'));
-    if (!cached) {
-        // Execute the actual launcher functions with isolated collaborators;
-        // importing launcher.js would start Electron and service side effects.
-        const launcher = source('launcher.js');
-        const readSource = launcher.slice(launcher.indexOf('function readJsonFile('), launcher.indexOf('function readPersistedSessionHistory('));
-        const catalogSource = launcher.slice(launcher.indexOf('function getLauncherAccounts('), launcher.indexOf('function selectedLauncherAccount('));
-        assert(readSource && catalogSource);
-        const readJsonFile = new Function('fs', readSource + '\nreturn readJsonFile;')({ readFileSync: read });
-        let auth = [], remembered = null;
-        const get = new Function('readJsonFile', 'SESSION_DATA_FILE', 'removedAccounts', 'buildAccountCatalog', 'getAuthAccounts', 'reminderAccounts',
-            catalogSource + '\nreturn getLauncherAccounts;')(readJsonFile, 'virtual-session-file', { filter: rows => rows }, buildAccountCatalog,
-            () => auth, { selected: () => remembered });
-        return (authAccounts = [], reminder = null) => { auth = authAccounts; remembered = reminder; return get(); };
-    }
-    let lastText = null, identities = [];
-    return (authAccounts = [], remembered = null) => {
-        let sessions = [];
+    const { buildAccountCatalog, createSessionAccountReader } = require(path.join(ROOT, 'src/accounts/launcherAccounts'));
+    // Execute the launcher path with isolated collaborators. The uncached
+    // variant keeps the previous whole-file parse and raw account rows.
+    const launcher = source('launcher.js');
+    const catalogSource = launcher.slice(launcher.indexOf('function getLauncherAccounts('), launcher.indexOf('function selectedLauncherAccount('));
+    assert(catalogSource);
+    const uncached = () => {
         try {
-            const text = read();
-            if (cached && text === lastText) sessions = identities;
-            else {
-                const raw = JSON.parse(text);
-                sessions = Array.isArray(raw?.sessions) ? raw.sessions : Array.isArray(raw) ? raw : [];
-                if (cached) { identities = sessions.map(normalizeAccount).filter(Boolean); lastText = text; sessions = identities; }
-            }
-        } catch { lastText = null; identities = []; }
-        return buildAccountCatalog({ sessions, authAccounts: authAccounts.filter(account => account.folderExists || account.uuid), remembered });
+            const raw = JSON.parse(read('utf8'));
+            return Array.isArray(raw?.sessions) ? raw.sessions : Array.isArray(raw) ? raw : [];
+        } catch { return []; }
     };
+    const readSessionAccounts = cached ? createSessionAccountReader('virtual-session-file', () => read()) : uncached;
+    let auth = [], remembered = null;
+    const get = new Function('readSessionAccounts', 'removedAccounts', 'buildAccountCatalog', 'getAuthAccounts', 'reminderAccounts',
+        catalogSource + '\nreturn getLauncherAccounts;')(readSessionAccounts, { filter: rows => rows }, buildAccountCatalog,
+        () => auth, { selected: () => remembered });
+    return (authAccounts = [], reminder = null) => { auth = authAccounts; remembered = reminder; return get(); };
 }
 function launcherSemantics() {
     let content = '', failing = false;
-    const read = () => { if (failing) throw new Error('EACCES'); return content; };
+    const read = encoding => { if (failing) throw new Error('EACCES'); return encoding ? content : Buffer.from(content); };
     const baseline = catalogReader(read, false), candidate = catalogReader(read, true);
     const uuid = '1'.repeat(32), other = '2'.repeat(32);
     const cases = [JSON.stringify({ sessions: [{ name: 'Alice', uuid }, { name: 'Bob', uuid: other }] }),
@@ -269,11 +258,12 @@ function launcherSemantics() {
         limitation: 'Full file is still read. Timestamp-only cache and asynchronous launcherState reuse are not validated.' };
 }
 function runLauncher(file) {
-    const baseline = catalogReader(() => fs.readFileSync(file, 'utf8'), false);
-    const candidate = catalogReader(() => fs.readFileSync(file, 'utf8'), true);
+    const read = encoding => fs.readFileSync(file, encoding);
+    const baseline = catalogReader(read, false);
+    const candidate = catalogReader(read, true);
     assert.deepStrictEqual(candidate(), baseline());
     return { semantics: launcherSemantics(), sessionIdentityCatalog: paired(baseline, candidate),
-        freshCacheMiss: paired(baseline, () => catalogReader(() => fs.readFileSync(file, 'utf8'), true)()),
+        freshCacheMiss: paired(baseline, () => catalogReader(read, true)()),
         readUtf8: timed(() => fs.readFileSync(file, 'utf8')),
         readAndParse: timed(() => JSON.parse(fs.readFileSync(file, 'utf8'))),
         scope: 'Session-derived account catalog only; auth scanning, removed-account filtering, reminders and IPC are excluded.' };

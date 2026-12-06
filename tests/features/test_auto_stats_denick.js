@@ -7,10 +7,46 @@ const { stripAnsi, extractText, sendChat } = require('../../features/minecraft_c
 const { flush, deferred, player, candidate, match, lookupHarness, harness } = require('../../scripts/test_support/auto_stats_denick');
 const possibleRows = h => h.messages.filter(message => /\) \?/.test(stripAnsi(message)));
 
+test('Aurora-only matching checks both cached counters and the candidate UUID', async () => {
+    const uuid = '581252dfff7f42f596d2b237399ab47c';
+    const names = ['match', 'wronguuid', 'wrongbeds', 'unknownbeds', 'missing'];
+    const rows = names.map(name => ({ name, uuid, finals: 1000, beds: 500 }));
+    const profiles = Object.fromEntries(names.map(name => [name, player()]));
+    for (const profile of Object.values(profiles)) profile.data.player.uuid = uuid;
+    profiles.wronguuid.data.player.uuid = '12345678123442348234123456789abc';
+    profiles.wrongbeds.data.player.stats.Bedwars.beds_broken_bedwars = 501;
+    profiles.unknownbeds.data.player.stats.Bedwars.beds_broken_bedwars = null;
+    profiles.missing = { error: true, errorType: 'aurora_profile_missing' };
+    const h = lookupHarness({ hypixelConfigured: false, lists: { finals: rows, beds: rows }, profiles });
+    const result = await h.find({ finals: 1000, beds: 500 }, { manualSearch: true });
+    assert.deepEqual(result.candidates.map(c => c.name), ['match']);
+    assert.equal(result.cachedVerification, true);
+    assert.equal(result.candidates[0].cachedVerification, true);
+    assert.equal(result.complete, false);
+    assert(h.verified.every(read => read.options.requireAurora));
+});
+
+test('Aurora-only automatic matches stay local and tentative even with both counters', async () => {
+    const h = harness({ find: async () => ({ complete: true, cachedVerification: true,
+        candidates: [{ ...candidate(), cachedVerification: true }] }) });
+    await h.record('finals', 1000);
+    await h.record('beds', 500);
+    assert(h.messages.some(message => /Matches are tentative/.test(message)));
+    assert(possibleRows(h).length > 0);
+    assert(h.rawMessages.some(message => message.extra?.some(part =>
+        part.clickEvent?.action === 'suggest_command' && part.clickEvent.value === '/denick add HiddenNick RealPlayer')));
+    assert.equal(h.saved.length, 0);
+    assert.equal(h.announced.length, 0);
+});
+
 
 test('lookup applies the four-finals ceiling, ranks candidates, and keeps configurable inspector tolerances', async () => {
+    const nearest = player(990);
+    nearest.data.player.stats.Bedwars.killMessage = 'killmessages_glorious';
+    const lower = player(900);
+    lower.data.player.stats.Bedwars.killMessage = 'random_cosmetic';
     const h = lookupHarness({ lists: { finals: ['upper', 'outside', 'lower', 'nearest'] }, profiles: {
-        upper: player(1100), outside: player(1101), lower: player(900), nearest: player(990)
+        upper: player(1100), outside: player(1101), lower, nearest
     } });
     const result = await h.find({ finals: 1000 }, { verifyRange: 100, includeScanStats: true });
     assert.deepEqual(result.candidates.map(c => c.name), ['nearest', 'lower']);
@@ -19,6 +55,8 @@ test('lookup applies the four-finals ceiling, ranks candidates, and keeps config
     assert.equal(h.requests[0].options.timeout, 10000);
     assert(h.verified.every(v => v.options.includeErrors));
     assert.equal(result.candidates[0].scanStats.stars, 250);
+    assert.equal(result.candidates[0].killMessage, 'Glorious');
+    assert.equal(result.candidates[1].killMessage, 'Random');
     assert.equal((await h.find({ finals: 1000 })).candidates.length, 2, 'manual lookup also rejects finals more than four above the target');
     assert.equal((await h.find({ finals: 1000 }, { verifyRange: 100, verifyFinalsAhead: 100 })).candidates.length, 3,
         'the separate inspector can still explicitly experiment with a different upper allowance');
@@ -232,7 +270,7 @@ test('manual full-list searches do not show an incomplete warning', async () => 
         parsed: { hasStats: true, hasCosmetics: false, stats: { finals: 4490, beds: 1880 }, statLabels: ['finals: 4,490', 'beds: 1,880'] } });
     await h.handle({}, ['/denick', 'finals', '4490', 'beds', '1880'], new Map());
     assert(!h.messages.some(message => message.includes('limited')));
-    assert(h.messages.some(message => message === 'No candidates found.'));
+    assert(h.messages.some(message => message === '[Denick] No matching players found.'));
 });
 
 test('manual and automatic finals verification share the four-finals ceiling while keeping their lower allowances', async () => {
@@ -266,6 +304,112 @@ test('manual finals-only, combined-stat and cosmetic/stat commands reject screen
         for (const name of ['FiveAhead', 'aricatT_T', 'Luoyuana', 'Adhaam', 'TooFarBelow']) assert(!output.includes(name), `${mode}: ${name} must be excluded`);
         assert.equal(h.requests.filter(request => request.url.includes('/lookup/')).length, Object.keys(stats).length);
     }
+});
+
+test('manual stats and mixed cosmetic searches finish while supporting profile details are pending', async () => {
+    for (const hasCosmetics of [false, true]) {
+        const details = deferred();
+        const names = ['cached', 'farther', 'exact'];
+        const parsed = { hasStats: true, hasCosmetics, stats: { finals: 1000, beds: 500 },
+            statLabels: ['finals: 1,000', 'beds: 500'], filters: {}, labels: ['finals: 1,000', 'beds: 500'] };
+        const h = lookupHarness({ parsed, lists: { finals: names, beds: names }, cosmetics: [{ name: 'exact' }],
+            lookup: (name, options) => {
+                const profile = player(name === 'farther' ? 950 : 1000, 500);
+                profile.data.player.displayname = name;
+                if (name === 'cached') return { ...profile, fromCache: true };
+                options.onPrimaryProfile?.({ ...profile, supplementalPending: true });
+                return details.promise;
+            } });
+        let finished = false;
+        const command = h.handle({}, ['/denick', 'finals', '1000', 'beds', '500'], new Map()).then(() => { finished = true; });
+        try {
+            await flush();
+            assert.equal(finished, true, 'manual verification should complete before tags and ping');
+            assert.deepEqual(h.verified.map(row => row.name), names);
+            const results = h.messages.slice(1);
+            if (hasCosmetics) {
+                assert.match(results[0], /1 combined match/);
+                assert.match(results[1], /exact/);
+                assert.equal(results.length, 2);
+            } else {
+                assert.equal(results[0], '[Denick] 3 possible matches');
+                assert.deepEqual(results.slice(1).map(line => line.trim().split(' ')[0]), ['cached', 'exact', 'farther']);
+                assert.equal(results[1], 'cached | Finals 1,000 | Beds 500');
+                const wire = wireMessages(h);
+                assert.equal(wire[0].extra.find(part => part.hoverEvent).hoverEvent.value, 'finals: 1,000\nbeds: 500');
+                assert.equal(wire[2].extra.find(part => part.hoverEvent).hoverEvent.value, 'Stats from cache');
+            }
+        } finally {
+            details.resolve({ error: true, errorType: 'lookup_failed' });
+            await command;
+        }
+    }
+});
+
+test('manual verification keeps at most two checks in flight and preserves result order', async () => {
+    const names = ['first', 'second', 'third', 'fourth', 'fifth'];
+    const pending = Object.fromEntries(names.map(name => [name, deferred()]));
+    const firstIdentity = deferred();
+    const identities = [];
+    let active = 0, peak = 0;
+    const h = lookupHarness({
+        lists: { finals: names },
+        parsed: { hasStats: true, stats: { finals: 1000 }, statLabels: ['finals: 1,000'] },
+        lookup: async (name, options) => {
+            await options.runIdentityLookup(async () => {
+                identities.push(name);
+                if (name === 'first') await firstIdentity.promise;
+            });
+            peak = Math.max(peak, ++active);
+            try { return await pending[name].promise; }
+            finally { active--; }
+        }
+    });
+    const settle = name => {
+        const profile = player();
+        profile.data.player.displayname = name;
+        pending[name].resolve(profile);
+    };
+    const command = h.handle({}, ['/denick', 'finals', '1000'], new Map());
+    const checked = () => h.verified.map(row => row.name);
+    try {
+        await flush();
+        assert.deepEqual(checked(), ['first', 'second']);
+        assert.deepEqual(identities, ['first'], 'cold identity lookups run one at a time');
+        firstIdentity.resolve();
+        await flush();
+        assert.deepEqual(identities, ['first', 'second'], 'the second identity can load during the first profile check');
+        settle('second');
+        await flush();
+        assert.equal(h.messages.length, 1, 'manual results still wait for all checks');
+        settle('first');
+        await flush();
+        assert.deepEqual(checked(), ['first', 'second', 'third', 'fourth']);
+        settle('third');
+        await flush();
+        assert.deepEqual(checked(), names, 'the next check starts while the fourth is pending');
+        assert.equal(peak, 2);
+    } finally {
+        firstIdentity.resolve();
+        for (const name of names) settle(name);
+        await command;
+    }
+    assert.deepEqual(h.messages.slice(2).map(line => line.trim().split(' ')[0]), names);
+});
+
+test('manual verification stops scheduling after a failed check and handles a late look-ahead error', async () => {
+    const later = deferred();
+    const h = lookupHarness({
+        lists: { beds: ['first', 'second', 'third'] },
+        parsed: { hasStats: true, stats: { beds: 500 }, statLabels: ['beds: 500'] },
+        lookup: name => name === 'first' ? { error: true, errorType: 'hypixel_rate_limited' } : later.promise
+    });
+    await h.handle({}, ['/denick', 'beds', '500'], new Map());
+    assert.equal(h.messages.at(-1), '[Denick] Could not verify player stats right now.');
+    assert.deepEqual(h.verified.map(row => row.name), ['first', 'second']);
+    later.resolve(Promise.reject(new Error('late lookup failure')));
+    await flush();
+    assert.equal(h.messages.length, 2);
 });
 
 test('optional inspector traces expose discovery and verdicts without credentials or changing lookup behavior', async () => {
@@ -316,7 +460,7 @@ test('bounded searches complete within the profile cap, duplicate names count on
     assert.equal(stale.requests.length, 0);
 });
 
-test('one-stat matches are tentative and cannot save, rename, update overlays, or broadcast', async () => {
+test('one-stat matches offer manual saving without automatically applying the match', async () => {
     for (const stat of ['finals', 'beds']) {
         const h = harness();
         await h.record(stat, 1000);
@@ -328,6 +472,8 @@ test('one-stat matches are tentative and cannot save, rename, update overlays, o
         assert.match(h.messages[2], /HiddenNick.*RealPlayer.*FKDR:.*WLR:.*WS:/);
         assert(!h.messages[2].includes('✔'));
         assert.equal(h.saved.length, 0);
+        assert(wireMessages(h)[2].extra.some(part =>
+            part.clickEvent?.action === 'suggest_command' && part.clickEvent.value === '/denick add HiddenNick RealPlayer'));
         assert.equal(h.announced.length, 0);
         assert.equal(h.updates.length, 0);
         assert.equal(h.context.autoDenickResults.size, 0);
@@ -376,18 +522,87 @@ test('ambiguous and incomplete single-stat searches show candidates but cannot c
     }
 });
 
-test('a truncated single-stat search still shows the one checked match that manual denick would list', async () => {
-    const names = Array.from({ length: 26 }, (_, i) => `player${i}`);
-    const profiles = Object.fromEntries(names.map(name => [name, player(name === 'player3' ? 1000 : 5000)]));
-    const lookup = lookupHarness({ lists: { finals: names }, profiles });
-    const h = harness({ find: lookup.find });
-    await h.record('finals', 1000);
-    assert.equal(lookup.verified.length, 25);
-    assert.equal(h.queries[0].options.verifyRange, 100);
-    assert.equal(h.messages.length, 3);
-    assert.match(h.messages[2], /HiddenNick.*RealPlayer/);
-    assert.equal(h.saved.length, 0);
-    assert.equal(h.context.autoDenickResults.size, 0);
+test('automatic and test single-stat searches show matches within the first five checks', async () => {
+    for (const stat of ['finals', 'beds']) {
+        for (const simulated of [false, true]) {
+            const names = Array.from({ length: 6 }, (_, i) => `player${i}`);
+            const profiles = Object.fromEntries(names.map((name, i) => {
+                const total = i === 3 || i === 5 ? 1000 : 5000;
+                const profile = stat === 'finals' ? player(total) : player(1000, total);
+                profile.data.player.displayname = name;
+                return [name, profile];
+            }));
+            const lookup = lookupHarness({ lists: { [stat]: names }, profiles });
+            const h = harness({ find: lookup.find });
+            if (simulated) await simulate(h, stat, '1000');
+            else await h.record(stat, 1000);
+            assert.deepEqual(lookup.verified.map(row => row.name), names.slice(0, 5));
+            assert.equal(h.queries[0].options.verifyRange, 100);
+            assert.equal(possibleRows(h).length, 1);
+            assert.match(possibleRows(h)[0], /player3/);
+            assert.equal(h.saved.length, 0);
+            assert.equal(h.context.autoDenickResults.size, 0);
+        }
+    }
+});
+
+test('combined lookup prioritizes overlap inside the original shortlist and preserves final ties', async () => {
+    const lists = { finals: ['first', 'shared', 'last'], beds: ['shared', 'last'] };
+    const lookup = lookupHarness({ lists });
+    const early = [];
+    const result = await lookup.find({ finals: 1000, beds: 500 }, {
+        verifyLimit: 2, prioritizeOverlap: true, onPossibleMatch: candidate => early.push(candidate.name)
+    });
+    assert.deepEqual(lookup.verified.map(row => row.name), ['shared', 'first']);
+    assert.deepEqual(early, ['shared']);
+    assert.deepEqual(result.candidates.map(candidate => candidate.name), ['first', 'shared']);
+});
+
+test('combined search shows an early local hint while checking whether it can confirm', async () => {
+    for (const outcome of ['confirmed', 'ambiguous', 'error', 'stale', 'quiet', 'test']) {
+        const pending = deferred();
+        const lookup = lookupHarness({
+            lists: { finals: ['other', 'realplayer'], beds: ['realplayer'] },
+            lookup: name => name === 'realplayer' ? player() : pending.promise
+        });
+        const h = harness({ local: outcome !== 'quiet', realAnnouncements: true,
+            find: (targets, options) => targets.beds === undefined
+                ? { complete: true, candidates: [] } : lookup.find(targets, options) });
+        let testing;
+        if (outcome === 'test') {
+            testing = simulate(h, 'finals', '1000', 'beds', '500');
+            await flush();
+        } else {
+            await h.record('finals', 1000);
+            await h.record('beds', 500);
+        }
+        assert.deepEqual(lookup.verified.map(row => row.name), ['realplayer', 'other']);
+        const early = wireMessages(h).filter(packet => extractText(packet).includes('Possible match:'));
+        assert.equal(early.length, outcome === 'quiet' ? 0 : 1);
+        if (early.length) assert.match(extractText(early[0]), /Possible match:.*\(RealPlayer\) \?.*FKDR:/);
+        assert.equal(h.saved.length, 0);
+        assert.equal(h.partyAnnounced.length, 0);
+        assert.equal(h.context.autoDenickResults.size, 0);
+        assert(!h.messages.some(line => line.includes('Confirmed match:')));
+
+        if (outcome === 'stale') h.context.gameSessionId++;
+        const other = outcome === 'ambiguous' ? player(995, 500) : player(5000, 500);
+        other.data.player.displayname = 'OtherPlayer';
+        pending.resolve(outcome === 'error' ? { error: true, errorType: 'hypixel_rate_limited' } : other);
+        await testing;
+        await flush();
+        const confirms = outcome === 'confirmed' || outcome === 'test';
+        assert.equal(h.messages.some(line => line.includes('Confirmed match:')), confirms);
+        assert.equal(h.saved.length, outcome === 'confirmed' || outcome === 'quiet' ? 1 : 0);
+        if (outcome === 'ambiguous') assert(h.messages.some(line => line.includes('Could not confidently')));
+        if (outcome === 'error') {
+            assert(h.messages.some(line => line.includes('Could not check')));
+            await h.advance(30000);
+            assert.equal(h.messages.filter(line => line.includes('Possible match:')).length, 1, 'retry does not repeat an early hint');
+            assert.equal(h.saved.length, 0);
+        }
+        if (outcome === 'test') assertTestIsLocal(h);
+    }
 });
 
 test('single-stat searches with more than three candidates wait for the other stat instead of picking three', async () => {
@@ -565,7 +780,7 @@ test('configuration errors do not start background retries or repeated notices',
     await h.record('finals', 1001);
     assert.equal(h.timers.size, 0);
     assert.equal(h.queries.length, 1);
-    assert.match(h.messages.at(-1), /Check your Hypixel and Aurora API keys/);
+    assert.match(h.messages.at(-1), /Check your Aurora API key/);
     await h.advance(30000);
     assert.equal(h.queries.length, 1);
 });
@@ -888,7 +1103,8 @@ test('live and test tagged results are identical on the Minecraft wire, includin
                     assert(more.hoverEvent.value.includes('Synthetic caution'));
                 }
             } else if (urchin.ok) {
-                assert(!JSON.stringify(livePackets).includes('clickEvent'), 'untagged candidates have no tag badges or tag actions');
+                const clicks = livePackets.flatMap(walkComponents).filter(part => part.clickEvent);
+                assert.deepEqual([...new Set(clicks.map(part => part.clickEvent.value))], ['/denick add TestNick RealPlayer']);
             } else {
                 assert(extractText(livePackets.at(-1)).includes('[U:'), 'provider errors stay distinct from untagged players');
             }

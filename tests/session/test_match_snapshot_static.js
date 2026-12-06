@@ -84,7 +84,7 @@ expect(
     'The new lobby must replace the old lobby state before its parsed map is stored.'
 );
 expect(
-    /function activateGame\(mode,[\s\S]*?const pregameMap = mode === 'BEDWARS' && bedwarsPregameActive[\s\S]*?leaveBedwarsPregame\([\s\S]*?startSessionGameEventCapture\(mode, \{\s*map: pregameMap,/,
+    /function activateGame\(mode,[\s\S]*?const pregameMap = mode === 'BEDWARS' && bedwarsPregameActive[\s\S]*?leaveBedwarsPregame\([\s\S]*?startSessionGameEventCapture\(mode, \{\s*map: pregameMap \|\|/,
     'Game activation must capture the pregame map before clearing lobby state and hand it to session tracking.'
 );
 expect(

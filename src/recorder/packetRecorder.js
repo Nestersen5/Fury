@@ -1,5 +1,7 @@
 'use strict';
 
+const { FastQueue } = require('../util/fast_queue');
+
 // Targeted anticheat packet recorder (/recordcheat).
 //
 // While at least one session is active, every whitelisted clientbound
@@ -105,13 +107,13 @@ function createPacketRecorder(deps = {}) {
     // command was typed - cheaters toggle, and you notice after the fact.
     let buffering = false;
     let bufferMs = 60_000;
-    const ring = [];
+    const ring = new FastQueue();
 
     function evictRing(nowMs) {
         const cutoff = nowMs - bufferMs;
         let drop = 0;
-        while (drop < ring.length && ring[drop].t < cutoff) drop += 1;
-        if (drop > 0) ring.splice(0, drop);
+        while (ring.peek(drop)?.t < cutoff) drop += 1;
+        if (drop > 0) ring.dropOldest(drop);
     }
 
     function setBuffering(on, seconds) {
@@ -119,7 +121,7 @@ function createPacketRecorder(deps = {}) {
         if (Number.isFinite(Number(seconds)) && Number(seconds) > 0) {
             bufferMs = Math.min(300, Math.max(5, Number(seconds))) * 1000;
         }
-        if (!buffering) ring.length = 0;
+        if (!buffering) ring.clear();
         return { buffering, bufferSeconds: bufferMs / 1000 };
     }
 
@@ -384,7 +386,7 @@ function createPacketRecorder(deps = {}) {
         const buffered = ring.length;
         // Ring records keep their original timestamps, so the clip file
         // contains pre-command history followed by the live stream.
-        ring.forEach(record => writeSessionLine(session, record));
+        for (const record of ring) writeSessionLine(session, record);
         if (!session.closed) {
             writeSessionLine(session, { k: 'clipstart', t: now(), buffered });
         }

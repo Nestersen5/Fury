@@ -3,13 +3,8 @@ const assert = require('assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path');
 const { assertNoBrowserPayload } = require('../../scripts/verify_no_browser');
 const { PROXY_COMMANDS } = require('../../features/command_completion');
-const { HELP_SECTIONS } = require('../../features/help_command');
 const pkg = require('../../package.json');
 
-for (const command of ['/history', '/name', '/nh']) {
-    assert(!PROXY_COMMANDS.includes(command), `Removed command still advertised: ${command}`);
-    assert(!HELP_SECTIONS.some(section => section.entries.some(entry => entry.command?.trim() === command)));
-}
 assert(PROXY_COMMANDS.includes('/session'), 'Unrelated session functionality must remain');
 for (const name of ['puppeteer', 'puppeteer-extra', 'puppeteer-extra-plugin-stealth', '@puppeteer/browsers', 'cheerio']) {
     assert(!pkg.dependencies[name], `Browser-only production dependency: ${name}`);
@@ -34,7 +29,7 @@ try {
         assert.throws(() => assertNoBrowserPayload(root), /Removed|Widevine/); fs.unlinkSync(file);
     }
     assertNoBrowserPayload(root);
-    console.log('Removed commands, dependency ownership and browser-free package gates passed.');
+    console.log('Dependency ownership and browser-free package gates passed.');
 } finally {
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
     assert(path.basename(root).startsWith('fury-no-browser-'));

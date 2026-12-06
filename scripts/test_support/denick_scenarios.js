@@ -80,8 +80,9 @@ for (const combinedQuery of [false, true]) {
 }
 
 const cappedPlayers = Array.from({ length: 26 }, (_, i) => ({ name: `Player${i}`, finals: i === 25 ? 1000 : 799, beds: i === 25 ? 1000 : 799 }));
-scenarios.push({ id: 'limit-single-25', group: 'Errors and limits', title: 'The 26th player is not checked beyond the profile limit when stored counts are unknown',
-    players: cappedPlayers, events: [{ counts: { finals: 1000 } }], expected: { outcome: 'no-match', names: [], checks: 25, complete: true, primary: 0, expanded: true } });
+scenarios.push({ id: 'limit-single-5', group: 'Errors and limits', title: 'The sixth player is outside the single-stat profile limit',
+    players: cappedPlayers.slice(0, 6).map((person, i) => i === 5 ? { ...person, finals: 1000 } : person),
+    events: [{ counts: { finals: 1000 } }], expected: { outcome: 'no-match', names: [], checks: 5, complete: true, primary: 0, expanded: true } });
 combined('limit-25', 'A match after the profile limit remains unknown without stored counts to prioritize it', cappedPlayers, { outcome: 'combined-no-match', names: [], checks: 25, complete: true });
 combined('one-within-limit', 'One checked match confirms without checking the 26th player', cappedPlayers.map((person, i) =>
     i === 0 ? { ...person, finals: 1000, beds: 1000 } : person), { outcome: 'confirmed', names: ['Player0'], checks: 25, complete: true });

@@ -15,7 +15,7 @@ module.exports = async function ({ page, output, profile }) {
         assert.strictEqual((await page.$eval('#party-chat-preview-lines', el => el.textContent)).includes('MFKDR'), enabled);
     };
     await open();
-    await page.locator('.fury-binary-choice:has(#share-tags-team-summary) .fury-binary-off').click();
+    await page.locator('#share-tags-players-method').click();
     await settle();
     assert.strictEqual(await page.$eval(id, el => el.checked), true, 'existing users retain monthly FKDR by default');
     assert.strictEqual(await page.$eval(id, el => document.getElementById(el.getAttribute('aria-labelledby')).textContent), 'Monthly FKDR', 'the toggle has its visible accessible label');

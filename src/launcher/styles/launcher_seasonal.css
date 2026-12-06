@@ -1,43 +1,77 @@
 /* Seasonal appearance is a launcher-only layer over the current theme/accent. */
-#fury-design-a .fury-seasonal-panel { margin-top:30px;padding:0;border:0;background:none;border-radius:0; }
-#fury-design-a .fury-seasonal-heading { margin:0 0 14px 2px; }
-#fury-design-a .fury-seasonal-heading h3 { margin:0!important;font-size:14px!important;font-weight:500!important;color:var(--fury-muted); }
-#fury-design-a .fury-seasonal-list { display:grid;gap:6px;padding:8px;border-radius:17px;background:var(--fury-panel); }
-#fury-design-a .fury-seasonal-row { position:relative;isolation:isolate;display:flex;align-items:center;gap:12px;height:56px;min-width:0;padding:0 16px;border:1px solid transparent;border-radius:11px;overflow:hidden;cursor:pointer; }
-#fury-design-a .fury-seasonal-row:not(.fury-seasonal-winter):hover { background:color-mix(in srgb,var(--fury-text) 4%,transparent); }
-#fury-design-a .fury-seasonal-row:has(input:checked) { border-color:var(--fury-gold);background:color-mix(in srgb,var(--fury-gold) 6%,var(--fury-panel)); }
-#fury-design-a .fury-seasonal-row:has(input:focus-visible) { outline:2px solid var(--fury-gold);outline-offset:2px; }
-#fury-design-a .fury-seasonal-row>input { position:absolute;width:1px;height:1px;opacity:0;margin:0; }
-/* Frame the panorama's shallow forest band while keeping the image's DOM
-   bounds inside the row, including for the snowfall's content protection. */
-#fury-design-a .fury-seasonal-art { position:absolute;inset:0;z-index:0;width:100%;height:100%;object-fit:fill;object-view-box:inset(27% 0 62% 0);object-position:center;pointer-events:none; }
-#fury-design-a .fury-seasonal-icon { position:relative;z-index:2;display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:9px;background:color-mix(in srgb,var(--fury-text) 5%,var(--fury-panel));color:var(--fury-muted); }
-#fury-design-a .fury-seasonal-icon svg { width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round; }
-#fury-design-a .fury-seasonal-winter .fury-seasonal-icon { background:#243653c9;color:#d6eaff; }
-#fury-design-a .fury-seasonal-copy { position:relative;z-index:2;flex:1;min-width:0; }
-#fury-design-a .fury-seasonal-copy strong { display:block;font-size:13px;font-weight:500;line-height:1.4;color:var(--fury-text); }
-#fury-design-a .fury-seasonal-copy small { display:block;margin-top:2px;font-size:11px!important;font-weight:400;line-height:16px!important;color:var(--fury-muted); }
-#fury-design-a .fury-seasonal-winter .fury-seasonal-copy strong { color:#173341; }
-#fury-design-a .fury-seasonal-winter .fury-seasonal-copy small { color:#000; }
-#fury-design-a .fury-seasonal-selected { position:relative;z-index:2;display:grid;place-items:center;flex:none;width:20px;height:20px;border-radius:50%;border:1px solid color-mix(in srgb,var(--fury-text) 18%,transparent);background:var(--fury-panel); }
-#fury-design-a .fury-seasonal-selected svg { width:12px;height:12px;opacity:0;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round; }
-#fury-design-a .fury-seasonal-row:has(input:checked) .fury-seasonal-selected { background:var(--fury-gold);border-color:var(--fury-gold);color:var(--fury-selection-ink,#1b1606); }
-#fury-design-a .fury-seasonal-row:has(input:checked) .fury-seasonal-selected svg { opacity:1; }
-#fury-design-a .fury-seasonal-preview-snow { position:absolute;inset:0;width:100%;z-index:1;pointer-events:none;color:#dcecff; }
-#fury-design-a .fury-seasonal-preview-snow i { position:absolute;left:var(--x);top:var(--y);font-size:8px;font-style:normal;opacity:.65; }
-html[data-seasonal-motion="running"] .fury-seasonal-winter:hover .fury-seasonal-preview-snow i { animation:fury-seasonal-preview-drift 3.8s ease-in-out infinite; }
-@keyframes fury-seasonal-preview-drift { 50% { translate:2px 9px;opacity:.25; } }
-#fury-design-a .fury-seasonal-options { margin-top:18px;padding:0 20px;border-radius:17px;background:var(--fury-panel); }
-#fury-design-a .fury-seasonal-options-heading { display:flex;align-items:center;justify-content:space-between;gap:10px;padding:17px 0;border-bottom:1px solid var(--fury-border); }
-#fury-design-a .fury-seasonal-options-heading h4 { margin:0;font-size:13px;font-weight:600; }
-#fury-design-a #seasonal-preview { border:0;background:none;padding:3px;color:var(--fury-muted);font-size:11px; }
-#fury-design-a .fury-seasonal-effect-list { display:flex;flex-wrap:wrap;gap:12px 24px;padding:16px 0; }
-#fury-design-a .fury-seasonal-effect-list label { display:flex;align-items:center;gap:9px;font-size:12px;cursor:pointer; }
-#fury-design-a .fury-seasonal-effect-list input { appearance:none;position:relative;width:15px;height:15px;flex:none;border:1px solid color-mix(in srgb,var(--fury-text) 25%,transparent);border-radius:4px;margin:0;background:transparent;cursor:pointer; }
-#fury-design-a .fury-seasonal-effect-list input:checked { border-color:var(--fury-gold);background:var(--fury-gold); }
-#fury-design-a .fury-seasonal-effect-list input:checked::after { content:'';position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid var(--fury-selection-ink,#1b1606);border-width:0 1.5px 1.5px 0;transform:rotate(45deg); }
-#fury-design-a .fury-seasonal-effect-list input:focus-visible { outline:2px solid var(--fury-gold);outline-offset:3px; }
-#fury-design-a .fury-seasonal-note { margin:14px 2px 0;color:var(--fury-muted);font-size:11px;line-height:1.5; }
+#fury-design-a .fury-seasonal-panel { margin-top:24px;min-width:0;padding:0;border:0;background:none;border-radius:0; }
+#fury-design-a :is(.fury-seasonal-picker,.fury-seasonal-options) { border-radius:17px;background:var(--fury-panel); }
+#fury-design-a .fury-seasonal-options { margin-top:16px; }
+#fury-design-a :is(.fury-seasonal-heading,.fury-seasonal-options-heading) {
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    min-height:54px;padding:0 20px;border-bottom:1px solid var(--fury-border);
+}
+#fury-design-a :is(.fury-seasonal-heading h3,.fury-seasonal-options-heading h4) {
+    margin:0;font-size:14px;font-weight:500;color:var(--fury-muted);
+}
+#fury-design-a .fury-seasonal-list { display:flex;gap:14px;align-self:stretch; }
+#fury-design-a .fury-seasonal-list label {
+    position:relative;display:grid;place-items:center;min-height:44px;padding:0 8px;
+    border-bottom:2px solid transparent;color:var(--fury-muted);font-size:13px;font-weight:600;cursor:pointer;
+}
+#fury-design-a .fury-seasonal-list label:is(:hover,:has(input:checked)) { color:var(--fury-text); }
+#fury-design-a .fury-seasonal-list label:has(input:checked) { border-bottom-color:var(--fury-control-accent,var(--fury-gold)); }
+#fury-design-a .fury-seasonal-list input { position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer; }
+#fury-design-a :is(.fury-seasonal-list label,.fury-seasonal-effect):has(input:focus-visible) {
+    outline:2px solid var(--fury-control-accent,var(--fury-gold));outline-offset:-3px;border-radius:8px;
+}
+#fury-design-a .fury-seasonal-winter { margin:12px 12px 0;padding-bottom:12px; }
+#fury-design-a .fury-seasonal-art {
+    display:block;width:100%;height:58px;object-fit:fill;object-view-box:inset(27% 0 62% 0);
+    border-radius:8px;filter:saturate(.38) brightness(.5);
+}
+#fury-design-a #seasonal-preview {
+    padding:6px 12px;border:1px solid var(--fury-border);border-radius:8px;
+    background:var(--fury-inset);color:var(--fury-text);font-size:12px;
+}
+#fury-design-a #seasonal-preview:hover { border-color:var(--fury-muted); }
+#fury-design-a .fury-seasonal-effect-list { display:grid;grid-template-columns:repeat(2,minmax(0,1fr)); }
+#fury-design-a .fury-seasonal-effect {
+    display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:center;gap:12px;
+    min-height:62px;padding:10px 20px;color:var(--fury-text);font-size:13px;font-weight:600;cursor:pointer;
+}
+#fury-design-a .fury-seasonal-effect:nth-child(even) { border-inline-start:1px solid var(--fury-border); }
+#fury-design-a .fury-seasonal-effect:nth-child(n+3) { border-top:1px solid var(--fury-border); }
+#fury-design-a .fury-seasonal-effect:hover { background:color-mix(in srgb,var(--fury-text) 4%,transparent); }
+#fury-design-a .fury-seasonal-effect .switch { display:block;position:relative; }
+#fury-design-a .fury-seasonal-effect .switch input {
+    position:absolute;inset:0;z-index:1;width:100%;height:100%;margin:0;opacity:0;cursor:pointer;
+}
+#fury-design-a .fury-seasonal-effect-icon {
+    position:relative;display:grid;place-items:center;width:34px;height:34px;overflow:hidden;
+    border:1px solid var(--fury-border);border-radius:8px;background:var(--fury-inset);color:var(--fury-muted);
+}
+#fury-design-a .fury-seasonal-icon-snow { font-size:17px; }
+#fury-design-a .fury-seasonal-icon-edges::before {
+    content:'';position:absolute;inset:5px;border-top:4px solid #a9c5d5;border-left:3px solid #a9c5d5;
+    clip-path:polygon(0 0,100% 0,100% 12%,63% 22%,45% 13%,33% 29%,17% 23%,14% 64%,0 100%);
+}
+#fury-design-a .fury-seasonal-icon-lights { display:flex;justify-content:center;align-items:center;gap:3px; }
+#fury-design-a .fury-seasonal-icon-lights::before {
+    content:'';position:absolute;top:8px;left:4px;right:4px;height:7px;
+    border-bottom:1px solid var(--fury-muted);border-radius:50%;
+}
+#fury-design-a .fury-seasonal-icon-lights i { z-index:1;width:4px;height:6px;border-radius:1px 1px 3px 3px;background:#dc756a; }
+#fury-design-a .fury-seasonal-icon-lights i:nth-child(2) { margin-top:3px;background:#f3c64e; }
+#fury-design-a .fury-seasonal-icon-lights i:nth-child(3) { background:#76b198; }
+#fury-design-a .fury-seasonal-icon-trail::before {
+    content:'';position:absolute;top:20px;left:5px;width:13px;border-top:2px dotted currentColor;rotate:-27deg;
+}
+#fury-design-a .fury-seasonal-icon-trail::after {
+    content:'';position:absolute;top:7px;right:6px;width:11px;height:15px;background:var(--fury-text);
+    clip-path:polygon(0 0,100% 64%,59% 68%,75% 100%,53% 100%,36% 72%,0 96%);
+}
+#fury-design-a .fury-seasonal-note { margin:12px 2px 0;color:var(--fury-muted);font-size:11px;line-height:1.5; }
+@media(max-width:850px) {
+    #fury-design-a .fury-seasonal-effect-list { grid-template-columns:1fr; }
+    #fury-design-a .fury-seasonal-effect:nth-child(even) { border-inline-start:0; }
+    #fury-design-a .fury-seasonal-effect + .fury-seasonal-effect { border-top:1px solid var(--fury-border); }
+}
 .fury-seasonal-dialog { width:min(760px,calc(100vw - 40px));max-height:calc(100vh - 40px);padding:0;border:1px solid var(--fury-border);border-radius:17px;background:var(--fury-panel);color:var(--fury-text);overflow:auto; }
 .fury-seasonal-dialog:not([open]) { display:none!important; }
 .fury-seasonal-dialog::backdrop { background:#000b; }
@@ -70,5 +104,4 @@ html[data-seasonal-theme="christmas"][data-seasonal-edges="true"] .ds-reminder-s
 html[data-seasonal-theme="christmas"][data-seasonal-edges="true"] .da-recent::after { content:'';position:absolute;right:0;bottom:0;width:80px;height:55px;border-bottom-right-radius:20px;background:radial-gradient(ellipse at bottom right,#c4e6f11f,transparent 75%);pointer-events:none; }
 html:is([data-theme="light"],[data-theme="frost"]) .fury-seasonal-bank { fill:#c5d9e4; }
 html:is([data-theme="light"],[data-theme="frost"]) .fury-seasonal-bank .back { fill:#afc6d5; }
-@media(max-width:1100px) { #fury-design-a .fury-seasonal-effect-list { gap:14px 20px; } }
-@media(prefers-reduced-motion:reduce) { .fury-seasonal-lights,.fury-seasonal-preview-snow i { animation:none!important; } }
+@media(prefers-reduced-motion:reduce) { .fury-seasonal-lights { animation:none!important; } }

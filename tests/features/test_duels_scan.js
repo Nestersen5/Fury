@@ -11,6 +11,7 @@ const {
     parseOpponentsFromLabeledLine,
     extractDuelsInfoFromScoreboard,
     isDuelsScoreboard,
+    isDuelsLobbyScoreboard,
     bedwarsDuelsIntroMode
 } = require('../../src/net/session/duelsMatch.js');
 const { createStatsCollector } = require('../../src/stats/collect.js');
@@ -171,12 +172,15 @@ assert.strictEqual(sumoFamily.modeCount, 1);
     const intro = '     Bed Wars Duels\n     Destroy the enemy bed and then eliminate them!';
     assert.equal(bedwarsDuelsIntroMode(intro), 'Bed Wars Duels');
     assert.equal(bedwarsDuelsIntroMode('§eBed Wars Duels'), 'Bed Wars Duels');
+    assert.equal(bedwarsDuelsIntroMode('§eBed Rush Duel'), 'Bed Rush Duel');
     assert.equal(bedwarsDuelsIntroMode('Destroy the enemy bed and then eliminate them!'), 'Bed Wars Duel');
     assert.equal(bedwarsDuelsIntroMode('Player: Bed Wars Duels'), null);
     assert.equal(bedwarsDuelsIntroMode('Player: Destroy the enemy bed and then eliminate them!'), null);
     assert.equal(bedwarsDuelsIntroMode('Protect your bed and destroy the enemy beds.'), null);
     assert(isDuelsScoreboard('§eBED WARS DUELS', []), 'Duel title is enough before opponents arrive');
     assert(isDuelsScoreboard('BED WARS', ['Mode: Bed Wars Duel']), 'A duel mode line overrides the plain Bed Wars title');
+    assert(isDuelsScoreboard('BED RUSH DUEL', []), 'The short Rush title identifies the duel');
+    assert(isDuelsScoreboard('BED WARS', ['Mode: Bed Rush Duel']), 'The short Rush mode identifies the duel');
     assert(!isDuelsScoreboard('DUELS', []), 'The generic Duels lobby remains excluded');
     const { isBedwarsPregameScoreboard } = require('../../src/net/session/pregame_chat');
     assert(!isBedwarsPregameScoreboard('BED WARS DUELS Map: Arena Mode: Bed Wars Duel Players: 2/2 Starting in 1s'));
@@ -186,12 +190,14 @@ assert.strictEqual(sumoFamily.modeCount, 1);
         gameActive: true, currentGamemode: 'BEDWARS', sessionGameFinalized: false,
         bedwarsPregameActive: true,
         bedwarsDuelConfirmed: false,
-        isDuelsScoreboard, extractDuelsInfoFromScoreboard, isBedwarsPregameScoreboard,
+        nicknameDuelsSession: null,
+        isDuelsScoreboard, isDuelsLobbyScoreboard, extractDuelsInfoFromScoreboard, isBedwarsPregameScoreboard,
         getCompactScoreboardText: value => value.toUpperCase().replace(/[^A-Z]/g, ''),
         detectLobbyFromScoreboard: require('../../src/net/session/pregame_chat').detectLobbyModeScoreboard,
         getCurrentScoreboardTitle: () => context.title,
         getScoreboardLineList: () => context.lines,
-        nametagOverlayEnabled: false,
+        isNametagOverlayActiveDuels: () => false,
+        scheduleDuelsStatsRefresh() { context.refreshes = (context.refreshes || 0) + 1; },
         clearDuelsState() { context.duelsState.active = false; },
         duelsState: { active: false, sessionId: 0 },
         sessionTracker: { excludeCurrentGame() { context.excluded = true; } },
@@ -225,6 +231,10 @@ assert.strictEqual(sumoFamily.modeCount, 1);
     assert.equal(context.duelsState.sessionId, 1);
     context.observeBedwarsDuelsIntro('Bed Wars Duels');
     assert.equal(context.duelsState.sessionId, 1, 'Repeated introduction does not start another duel');
+    context.observeBedwarsDuelsIntro('Bed Rush Duel');
+    assert.equal(context.refreshes, 2, 'Entering and changing variant both schedule stats');
+    context.observeBedwarsDuelsIntro('Destroy the enemy bed and then eliminate them!');
+    assert.equal(context.duelsState.modeDef.id, 'bed_rush_duel', 'Shared instructions preserve Rush stats');
     context.duelsState.opponents = [];
     for (const [title, lines] of [['', []], ['DUELS', []], ['BED WARS', ['Red: Alive', 'Blue: Alive']]]) {
         context.title = title;
@@ -255,6 +265,13 @@ assert.strictEqual(sumoFamily.modeCount, 1);
     context.lines = ['Level: 98', 'Progress: 10%'];
     assert(!context.updateDuelsStateFromScoreboard(), 'A lobby releases the exclusion');
     assert(!context.bedwarsDuelConfirmed);
+    context.observeBedwarsDuelsIntro('Bed Rush Duel');
+    context.title = '§e§lDUELS';
+    context.lines = ['Mode: Bed Rush Duel', 'Duel other players with:', '§e/duel <player>'];
+    assert(context.updateDuelsStateFromScoreboard(), 'The Duels lobby owns the sidebar even with a lingering match line');
+    assert(!context.duelsState.active && !context.bedwarsDuelConfirmed);
+    context.lines = ['Mode: Classic Duel'];
+    assert(context.updateDuelsStateFromScoreboard() && context.duelsState.active, 'A new duel can activate normally');
     assert(proxy.indexOf('if (!isActionBar) observeBedwarsDuelsIntro(text);')
         < proxy.indexOf('if (!isActionBar) observeSessionGameChat(text);'),
     'Duel introduction is classified before session chat observations');

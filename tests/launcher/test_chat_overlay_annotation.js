@@ -297,6 +297,7 @@ console.log('Chat overlay annotation tests passed.');
     }
     assert.strictEqual(formatTagBadges(reports), '§6[Caution · Annoying · Cheat Party] §e[Replays]');
     assert.strictEqual(formatTabTags(reports), '§d[Caution] §d[Replays]');
+    assert.strictEqual(formatTabTags(reports, 'acronyms'), '§d[CA] §e[R]');
     const cachedDetails = tagDetailLines('labelplayer');
     assert(cachedDetails.some(line => line.text === '  §6§lCaution · Annoying §8· §7Urchin'));
     assert(cachedDetails.some(line => line.text === '  §6§lCaution · Cheat Party §8· §7Urchin'));

@@ -186,7 +186,7 @@ assert(completer('/dodge p').includes('preset'), '/dodge should complete preset 
 assert.deepStrictEqual(completer('/dodge preset all_'), ['all_on']);
 assert.deepStrictEqual(completer('/share mon'), ['monthly']);
 assert.deepStrictEqual(completer('/share monthly '), ['on', 'off']);
-assert.deepStrictEqual(completer('/share summary '), ['on', 'off']);
+assert.deepStrictEqual(completer('/share summary '), ['on', 'off', 'auto']);
 assert.deepStrictEqual(completer('/st monthly o'), ['on', 'off']);
 assert.deepStrictEqual(completer('/dodge include n'), ['nicks']);
 assert.deepStrictEqual(completer('/dodge include nicks '), ['on', 'off']);
@@ -247,6 +247,8 @@ assert.deepStrictEqual(completer('/denick test beds 500 f'), ['finals']);
 assert.deepStrictEqual(completer('/denick test reset '), []);
 assert.deepStrictEqual(completer('/denick add Dem'), ['DemoPlayer_']);
 assert.deepStrictEqual(completer('/denick add DemoPlayer_ Ne'), ['Nestersen']);
+assert.deepStrictEqual(completer('/denick rem'), ['remove']);
+assert.deepStrictEqual(completer('/denick remove Dem'), ['DemoPlayer_']);
 
 const fullGameNames = Array.from({ length: 96 }, (_, index) => `Player${String(index).padStart(2, '0')}`);
 const fullGameCompleter = createProxyTabCompleter({ knownPlayerNames: () => fullGameNames });

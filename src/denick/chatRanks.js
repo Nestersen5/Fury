@@ -2,10 +2,17 @@
 
 const { legacyTextToSegments, styleFromComponent, eventPropsFromComponent } = require('../../features/minecraft_chat');
 
+const PLAYER_CHAT_HEADER = /^(\s*(?:(?:Party|Guild|Officer|Team|Co-?op)\s*>\s*|(?:From|To)\s+|<)?(?:\[[^\]\r\n]+\][ \t]*|\d+\s*[✫★]\s+|\*[ \t]*)*)([A-Za-z0-9_]{1,16})(?:\s+\[[^\]\r\n]+\])?\s*(?::|>)/i;
+const PLAYER_CHAT_TRANSLATIONS = new Set([
+    'chat.type.text', 'chat.type.announcement', 'chat.type.emote',
+    'commands.message.display.incoming', 'commands.message.display.outgoing'
+]);
+
 // Work on visible runs, so a rank split into bracket/plus/name components is
 // still one match. Keep events and translation arguments in their own trees.
-function rewriteChatRanks(message, resolveRankedName) {
+function rewriteChatRanks(message, resolveRankedName, resolveName) {
     const groups = [[]];
+    const translatedSenders = new Set();
     const defaults = { color: 'white', bold: false, italic: false, underlined: false, strikethrough: false, obfuscated: false };
     function visit(component, inherited = defaults, group = groups[0]) {
         if (Array.isArray(component)) return component.map(child => visit(child, inherited, group));
@@ -19,11 +26,14 @@ function rewriteChatRanks(message, resolveRankedName) {
             value.text = '';
             group.push(...parts);
         }
-        if (component.with) {
+        if (Array.isArray(component.with)) {
             // Translation arguments are not necessarily adjacent on screen.
-            value.with = component.with.map(arg => {
+            const playerChat = PLAYER_CHAT_TRANSLATIONS.has(component.translate);
+            value.with = component.with.map((arg, index) => {
+                if (playerChat && index > 0) return arg;
                 const argument = [];
                 groups.push(argument);
+                if (playerChat) translatedSenders.add(argument);
                 return visit(arg, base, argument);
             });
         }
@@ -39,19 +49,26 @@ function rewriteChatRanks(message, resolveRankedName) {
     let changed = false;
     for (const segments of groups) {
         const text = segments.map(segment => segment.text).join('');
-        const matches = [...text.matchAll(/(?<![A-Za-z0-9_])(?:\[(?:VIP|MVP)\+{0,2}\][ \t]+)?([A-Za-z0-9_]{3,16})(?![A-Za-z0-9_])/g)];
+        const header = text.match(PLAYER_CHAT_HEADER);
+        // A player can type anything after the sender, including rank tags
+        // and complete-looking game or denick announcements.
+        const namesText = header ? text.slice(0, header[1].length + header[2].length) : text;
+        const matches = [...namesText.matchAll(/(?<![A-Za-z0-9_])(?:\[(?:VIP|MVP)\+{0,2}\][ \t]+)?([A-Za-z0-9_]{3,16})(?![A-Za-z0-9_])/g)];
         // Reverse order keeps original offsets valid while editing each run.
         for (const match of matches.reverse()) {
             const hasRank = match[0].startsWith('[');
-            if (!hasRank && !/^\s*[:>]/.test(text.slice(match.index + match[0].length))) continue;
-            const ranked = resolveRankedName(match[1]);
-            if (!ranked) continue;
-            const start = match.index;
-            const end = start + match[0].length;
+            const end = match.index + match[0].length;
+            const nameStart = end - match[1].length;
+            if (header && nameStart !== header[1].length) continue;
+            const ranked = (hasRank || header || translatedSenders.has(segments) || /^\s*[:>]/.test(text.slice(end)))
+                ? resolveRankedName(match[1]) : null;
+            const real = ranked ? null : resolveName(match[1]);
+            if (!ranked && !real) continue;
+            const start = ranked ? match.index : nameStart;
             // Hypixel greys the whole line for unranked players ("Nick: msg"),
             // while ranked players' messages are white. When a real rank
             // replaces an unranked nick, whiten the grey message body too.
-            const whitenBody = !hasRank
+            const whitenBody = ranked && !hasRank
                 && /^\s*:/.test(text.slice(end))
                 && /^\[/.test(ranked.replace(/§./g, '').trimStart());
             const whiten = run => {
@@ -67,9 +84,10 @@ function rewriteChatRanks(message, resolveRankedName) {
                     const from = Math.max(0, start - offset);
                     const to = Math.min(original.length, end - offset);
                     // Insert at the name, retaining its click/hover actions.
-                    const nameStart = end - match[1].length;
                     const insert = offset <= nameStart && next > nameStart;
-                    const replacement = insert ? legacyTextToSegments(ranked, defaults).map(part => ({ ...defaults, ...part })) : [];
+                    const replacement = !insert ? [] : ranked
+                        ? legacyTextToSegments(ranked, defaults).map(part => ({ ...defaults, ...part }))
+                        : [{ ...styleFromComponent(segment), text: real }];
                     segment.text = original.slice(0, from);
                     const tail = { ...defaults, ...styleFromComponent(segment), text: original.slice(to) };
                     if (whitenBody) {

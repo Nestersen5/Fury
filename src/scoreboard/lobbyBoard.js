@@ -278,7 +278,7 @@ function buildLobbyBoard({ title = '', lines = [], style, decimals, stats = null
     }
     const fkdr = fkdrSummary(stats, decimals);
     const winstreak = finite(stats?.winstreak);
-    if (fkdr) add(`${label('fkdr', 'FKDR')}${theme.fkdr}${fkdr.value}${fkdr.change ? ` ${fkdr.change}` : ''}`);
+    if (fkdr) add(`${label('fkdr', 'FKDR')}${theme.fkdr}${fkdr.value}${fkdr.change ? ` ${fkdr.change}` : ''}${stats?.cached ? ' §8(cached)' : ''}`);
     if (winstreak !== null) add(`${label('winstreak', 'Winstreak')}${theme.winstreak}${Math.floor(winstreak)}`);
 
     while (rows.length && rows[rows.length - 1].text === '') rows.pop();

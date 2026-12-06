@@ -143,9 +143,11 @@ function createAutoDodger(deps) {
         const stars = numberOr(player.achievements?.bedwars_level, 0);
         const finalKills = numberOr(bw.final_kills_bedwars, 0);
         const finalDeaths = numberOr(bw.final_deaths_bedwars, 0);
+        const aurora = data?.statsProvider === 'aurora';
         return {
-            stars,
-            fkdr: finalKills / Math.max(finalDeaths, 1)
+            stars: aurora && !Number.isFinite(player.achievements?.bedwars_level) ? null : stars,
+            fkdr: aurora && ![bw.final_kills_bedwars, bw.final_deaths_bedwars].every(Number.isFinite)
+                ? null : finalKills / Math.max(finalDeaths, 1)
         };
     }
 
@@ -154,8 +156,8 @@ function createAutoDodger(deps) {
         const settings = getSettings();
         const stats = getBedwarsStats(data);
         const matches = [];
-        if (stats.fkdr >= settings.minFkdr) matches.push(`FKDR ${stats.fkdr.toFixed(2)}`);
-        if (stats.stars >= settings.minStars) matches.push(`${Math.round(stats.stars)}★`);
+        if (stats.fkdr !== null && stats.fkdr >= settings.minFkdr) matches.push(`FKDR ${stats.fkdr.toFixed(2)}`);
+        if (stats.stars !== null && stats.stars >= settings.minStars) matches.push(`${Math.round(stats.stars)}★`);
         return matches.length ? `§6Stats §f${matches.join(' / ')}` : null;
     }
 

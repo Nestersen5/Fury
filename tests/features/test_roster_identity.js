@@ -29,7 +29,7 @@ function fixture() {
     let requests = 0, pregame = null, known = null, detected = false, settledAt = null;
     let beforeResponse = () => {};
     const context = {
-        isRosterProfileMismatch, makeFallbackPlayerProfile, pendingDenickForPlayer: () => null,
+        isRosterProfileMismatch, makeFallbackPlayerProfile, pendingDenickForPlayer: () => null, statsProvider: 'hypixel',
         lobbyPlayers: new Map([['RealEye', info]]), getAutoDenickResult: () => known,
         isKnownNickedPlayer: () => detected, nickKey: name => name.toLowerCase(),
         settledNickVerifiedAt: { get: () => settledAt, set: (_, at) => { settledAt = at; } }, SETTLED_NICK_RECHECK_MS: 60000,

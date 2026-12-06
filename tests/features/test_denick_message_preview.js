@@ -40,15 +40,21 @@ test('message showcase prints every remaining stats message with interactive tag
     h.context.autoStatsDenickEnabled = false;
     await h.context.handleAutoDenickTestCommand(['/denick', 'test', 'messages']);
     const wire = packets(h), text = wire.map(extractText);
-    assert.equal(wire.length, 18);
+    assert.equal(wire.length, 19);
     assert.equal(text.filter(line => line.includes('Started denicking')).length, 3);
     assert.equal(text.filter(line => line === '[AutoDenick] Possible matches:').length, 3);
-    assert.equal(text.filter(line => /\) \?/.test(line)).length, 6);
+    assert.equal(text.filter(line => /\) \?/.test(line)).length, 7);
+    assert.equal(text.filter(line => line.includes('Possible match:')).length, 1);
     assert.equal(text.filter(line => line.includes('Confirmed match:')).length, 2);
     const full = text.find(line => line.includes('Confirmed match:') && line.includes('FKDR:'));
     assert(/ExampleNick \(ExampleAlpha\).*✔.*FKDR:.*WLR:.*WS:/.test(full));
     const unavailable = text.find(line => line.includes('Stats unavailable right now.'));
-    assert(unavailable.endsWith('| Stats unavailable right now.'));
+    assert(unavailable.endsWith('| Stats unavailable right now. | Kill message: Glorious'));
+    for (const packet of wire.filter(message => /\) \?|Confirmed match:/.test(extractText(message)))) {
+        const row = extractText(packet);
+        const name = row.includes('ExampleAlpha') ? 'Glorious' : row.includes('ExampleBravo') ? 'Random' : 'Unknown';
+        assert.deepEqual(packet.extra.at(-1), { text: ` | Kill message: ${name}`, color: 'gray' });
+    }
     assert(!/FKDR:|WLR:|WS:/.test(unavailable));
     assert(text.some(line => line.includes('Could not confidently denick ExampleNick using their finals and beds.')));
     assert.equal(text.filter(line => line.includes('Could not identify')).length, 0);
@@ -67,7 +73,7 @@ test('message showcase prints every remaining stats message with interactive tag
     assert.equal(h.cosmetics.length, 0);
     assert.equal(h.updates.length, 0);
     await h.context.handleAutoDenickTestCommand(['/denick', 'test', 'MESSAGES']);
-    assert.equal(h.rawMessages.length, 36);
+    assert.equal(h.rawMessages.length, 38);
     assert.equal(h.queries.length, 0);
 });
 
@@ -83,10 +89,10 @@ test('message showcase preserves live identities, pending test requests and carr
     h.context.autoDenickRetryTimers.set('testnick', 123);
     await h.context.handleAutoDenickTestCommand(['/denick', 'test', 'messages']);
     assert.equal(h.queries.length, 1);
-    assert.equal(h.rawMessages.length, 19, 'Pending search start plus the full showcase');
+    assert.equal(h.rawMessages.length, 20, 'Pending search start plus the full showcase');
     pending.resolve(match());
     await active;
-    assert.equal(h.rawMessages.length, 21, 'the original pending search still delivers its heading and row');
+    assert.equal(h.rawMessages.length, 22, 'the original pending search still delivers its heading and row');
     await h.context.handleAutoDenickTestCommand(['/denick', 'test', 'beds', '500']);
     assert.equal(JSON.stringify(h.queries.at(-1).targets), JSON.stringify({ finals: 1000, beds: 500 }));
     assert.equal(h.tracker.autoDenickStats.get('testnick'), live);

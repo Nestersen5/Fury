@@ -74,7 +74,7 @@ module.exports = async ({ page, output, profile }) => {
     check('Seen tag disappears on the next visit', !await page.$(badge('lobby-spam-enabled')));
     await page.evaluate(() => activateSettingsSubpage('scan', false));
     await page.waitForFunction(() => !document.querySelector('[data-release-setting="1.1.4:share-tags-team-summary"]'));
-    await click('.ds-method .fury-binary-off');
+    await click('#share-tags-players-method');
     await page.waitForFunction(() => !document.getElementById('share-individual-options').hidden);
     await page.waitForSelector(badge('share-tags-monthly-fkdr'));
     await page.evaluate(() => document.getElementById('share-monthly-fkdr-title').scrollIntoView({ block: 'center' }));

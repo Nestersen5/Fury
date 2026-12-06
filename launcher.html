@@ -19,7 +19,7 @@
         }
         localStorage.removeItem('nester-density-v1');
         document.documentElement.dataset.density = 'comfortable';
-        document.documentElement.dataset.motion = localStorage.getItem('nester-motion-v1') || 'reduced';
+        document.documentElement.dataset.motion = localStorage.getItem('nester-motion-v1') || 'full';
         document.documentElement.dataset.sidebar = localStorage.getItem('fury-sidebar-v1') || 'expanded';
     </script>
     <style>
@@ -3524,14 +3524,42 @@
                                         </div>
                                         <div class="appearance-motion-card"><div><span class="eyebrow">Motion</span><h3>Animations</h3><small>Smooth page transitions, controls, and notifications.</small></div><div class="feature-toggle"><label class="switch"><input id="settings-animations-enabled" type="checkbox"><span class="switch-track"></span><span class="switch-thumb"></span><span class="switch-label">ON</span></label></div></div>
                                         <section class="fury-seasonal-panel settings-search-item" id="seasonal-themes" aria-labelledby="seasonal-themes-title">
-                                            <div class="fury-seasonal-heading"><h3 id="seasonal-themes-title">Seasonal themes</h3></div>
-                                            <div class="fury-seasonal-list" role="group" aria-label="Seasonal theme">
-                                                <label class="fury-seasonal-row"><input type="radio" name="fury-seasonal-theme" value="none"><span class="fury-seasonal-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m6 18 12-12"/></svg></span><span class="fury-seasonal-copy"><strong>None</strong><small>No seasonal effects.</small></span><span class="fury-seasonal-selected" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></span></label>
-                                                <label class="fury-seasonal-row fury-seasonal-winter"><input type="radio" name="fury-seasonal-theme" value="christmas" checked><img class="fury-seasonal-art" src="assets/launcher-themes/christmas-panorama.png" alt="" loading="lazy" decoding="async"><span class="fury-seasonal-preview-snow" aria-hidden="true"><i style="--x:15%;--y:22%">❄</i><i style="--x:33%;--y:60%">❄</i><i style="--x:53%;--y:18%">❄</i><i style="--x:69%;--y:69%">❄</i><i style="--x:84%;--y:30%">❄</i></span><span class="fury-seasonal-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7M9 4l3 3 3-3M9 20l3-3 3 3M4 10l4-1-1-4M17 19l-1-4 4-1M4 14l4 1-1 4M17 5l-1 4 4 1"/></svg></span><span class="fury-seasonal-copy"><strong>Christmas</strong><small>Soft snow and winter lights.</small></span><span class="fury-seasonal-selected" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></span></label>
+                                            <div class="fury-seasonal-picker">
+                                                <div class="fury-seasonal-heading">
+                                                    <h3 id="seasonal-themes-title">Seasonal themes</h3>
+                                                    <div class="fury-seasonal-list" role="radiogroup" aria-labelledby="seasonal-themes-title">
+                                                        <label><input type="radio" name="fury-seasonal-theme" value="none">None</label>
+                                                        <label><input type="radio" name="fury-seasonal-theme" value="christmas" checked>Christmas</label>
+                                                    </div>
+                                                </div>
+                                                <div class="fury-seasonal-winter">
+                                                    <img class="fury-seasonal-art" src="assets/launcher-themes/christmas-panorama.png" alt="" loading="lazy" decoding="async">
+                                                </div>
                                             </div>
                                             <section class="fury-seasonal-options" id="seasonal-options" hidden aria-label="Christmas effects">
                                                 <div class="fury-seasonal-options-heading"><h4>Christmas effects</h4><button type="button" id="seasonal-preview">Preview theme</button></div>
-                                                <div class="fury-seasonal-effect-list"><label><input id="seasonal-snow" type="checkbox" checked>Falling snow</label><label><input id="seasonal-edges" type="checkbox" checked>Snowy edges</label><label><input id="seasonal-lights" type="checkbox" checked>Christmas lights</label><label><input id="seasonal-trail" type="checkbox" checked>Mouse trail</label></div>
+                                                <div class="fury-seasonal-effect-list">
+                                                    <label class="fury-seasonal-effect">
+                                                        <span class="fury-seasonal-effect-icon fury-seasonal-icon-snow" aria-hidden="true">❄</span>
+                                                        <span>Falling snow</span>
+                                                        <span class="switch"><input id="seasonal-snow" type="checkbox" role="switch" checked><span class="switch-track"></span><span class="switch-thumb"></span></span>
+                                                    </label>
+                                                    <label class="fury-seasonal-effect">
+                                                        <span class="fury-seasonal-effect-icon fury-seasonal-icon-edges" aria-hidden="true"></span>
+                                                        <span>Snowy edges</span>
+                                                        <span class="switch"><input id="seasonal-edges" type="checkbox" role="switch"><span class="switch-track"></span><span class="switch-thumb"></span></span>
+                                                    </label>
+                                                    <label class="fury-seasonal-effect">
+                                                        <span class="fury-seasonal-effect-icon fury-seasonal-icon-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+                                                        <span>Christmas lights</span>
+                                                        <span class="switch"><input id="seasonal-lights" type="checkbox" role="switch" checked><span class="switch-track"></span><span class="switch-thumb"></span></span>
+                                                    </label>
+                                                    <label class="fury-seasonal-effect">
+                                                        <span class="fury-seasonal-effect-icon fury-seasonal-icon-trail" aria-hidden="true"></span>
+                                                        <span>Mouse trail</span>
+                                                        <span class="switch"><input id="seasonal-trail" type="checkbox" role="switch"><span class="switch-track"></span><span class="switch-thumb"></span></span>
+                                                    </label>
+                                                </div>
                                             </section>
                                             <p class="fury-seasonal-note" id="seasonal-focus-note" hidden>Effects pause while you're in-game or using another app.</p>
                                             <p class="fury-seasonal-note" id="seasonal-motion-note" hidden>Turn on Animations to see falling snow and mouse trails.</p>
@@ -3578,8 +3606,12 @@
                                             </div>
                                             <div class="share-format-controls">
                                                 <div class="share-option-row fury-share-method-selector">
-                                                    <div><h3 id="share-team-summary-title">Method</h3><span id="share-method-description" hidden>Team summaries apply to BedWars.</span></div>
-                                                    <div class="feature-toggle"><label class="switch"><input id="share-tags-team-summary" type="checkbox" aria-label="Use team summaries" aria-describedby="share-method-description" data-notification-label="Sharing method" data-off-label="Individual players" data-on-label="Team summaries" checked><span class="switch-track"></span><span class="switch-thumb"></span><span class="switch-label">ON</span></label></div>
+                                                    <div><h3 id="share-team-summary-title">Method</h3><span id="share-method-description">Auto keeps player details when they fit in four messages.</span></div>
+                                                    <div class="share-method-choices" role="radiogroup" aria-labelledby="share-team-summary-title" aria-describedby="share-method-description">
+                                                        <label><input id="share-tags-players-method" name="share-method" type="radio"><span>Players</span></label>
+                                                        <label><input id="share-tags-auto-method" name="share-method" type="radio"><span>Auto</span></label>
+                                                        <label><input id="share-tags-team-summary" name="share-method" type="radio" checked><span>Teams</span></label>
+                                                    </div>
                                                 </div>
                                                 <div class="share-option-row">
                                                     <div><h3 id="share-monthly-fkdr-title">Monthly FKDR</h3><div class="note">May slightly delay sharing.</div></div>
@@ -3949,9 +3981,11 @@
                                             <div>
                                                 <span class="eyebrow">Live layout editor</span>
                                                 <h3>In-game Tab Stats</h3>
-                                                <div class="note">Choose and arrange the information shown beside players in BedWars and SkyWars.</div>
+                                                <div class="note">Arrange the stats shown in each game.</div>
                                             </div>
                                             <div class="feature-toggle"><label class="switch"><input id="tab-stats-enabled" type="checkbox"><span class="switch-track"></span><span class="switch-thumb"></span><span class="switch-label">OFF</span></label></div>
+                                            <div class="feature-toggle"><label class="switch"><input id="tab-stats-show-first-rush" type="checkbox" aria-label="First Rush"><span class="switch-track"></span><span class="switch-thumb"></span><span class="switch-label">OFF</span></label></div>
+                                            <div class="feature-toggle"><label class="switch"><input id="tab-stats-show-ranked-first-rush" type="checkbox" aria-label="Strongest Team First Rush"><span class="switch-track"></span><span class="switch-thumb"></span><span class="switch-label">OFF</span></label></div>
                                         </div>
                                         <div class="tablist-editor-layout">
                                             <div class="tablist-preview-shell" id="tablist-preview-shell">
@@ -3959,6 +3993,7 @@
                                                     <div class="segmented tablist-mode-switch" role="radiogroup" aria-label="Preview game mode">
                                                         <button type="button" class="active" data-tablist-mode="BEDWARS" role="radio" aria-checked="true" tabindex="0">BedWars</button>
                                                         <button type="button" data-tablist-mode="SKYWARS" role="radio" aria-checked="false" tabindex="-1">SkyWars</button>
+                                                        <button type="button" data-tablist-mode="DUELS" role="radio" aria-checked="false" tabindex="-1">Duels</button>
                                                     </div>
                                                     <span id="tablist-preview-width">5 fields</span>
                                                 </div>
@@ -3977,11 +4012,14 @@
                                                     <label>Stat labels
                                                         <select id="tab-stats-label-style"><option value="compact">Compact · F 8.42</option><option value="full">Full · FKDR 8.42</option><option value="value">Value only · 8.42</option></select>
                                                     </label>
+                                                    <label>Tag display
+                                                        <select id="tab-stats-tag-display-mode"><option value="full">Names</option><option value="acronyms">Acronyms</option></select>
+                                                    </label>
                                                 </div>
                                                 <div class="tablist-field-section">
                                                     <div class="tablist-section-copy"><strong>Available fields</strong><small>Click to show or hide</small></div>
                                                     <div class="tablist-field-palette" id="tablist-field-palette">
-                                                        <button type="button" data-tablist-field="name">Player name</button><button type="button" data-tablist-field="stars">Stars / level</button><button type="button" data-tablist-field="tags">Tags</button><button type="button" data-tablist-field="fkdr" data-tablist-modes="BEDWARS">FKDR</button><button type="button" data-tablist-field="dailyfkdr" data-tablist-modes="BEDWARS">Daily FKDR</button><button type="button" data-tablist-field="weeklyfkdr" data-tablist-modes="BEDWARS">Weekly FKDR</button><button type="button" data-tablist-field="monthlyfkdr" data-tablist-modes="BEDWARS">Monthly FKDR</button><button type="button" data-tablist-field="kdr">KDR</button><button type="button" data-tablist-field="wlr">WLR</button><button type="button" data-tablist-field="finals" data-tablist-modes="BEDWARS">Final kills</button><button type="button" data-tablist-field="wins">Wins</button><button type="button" data-tablist-field="ws">Winstreak</button><button type="button" data-tablist-field="guild">Guild tag</button><button type="button" data-tablist-field="ping">Ping</button>
+                                                        <button type="button" data-tablist-field="name">Player name</button><button type="button" data-tablist-field="stars" data-tablist-modes="BEDWARS,SKYWARS">Stars / level</button><button type="button" data-tablist-field="tags">Tags</button><button type="button" data-tablist-field="fkdr" data-tablist-modes="BEDWARS">FKDR</button><button type="button" data-tablist-field="dailyfkdr" data-tablist-modes="BEDWARS">Daily FKDR</button><button type="button" data-tablist-field="weeklyfkdr" data-tablist-modes="BEDWARS">Weekly FKDR</button><button type="button" data-tablist-field="monthlyfkdr" data-tablist-modes="BEDWARS">Monthly FKDR</button><button type="button" data-tablist-field="kdr" data-tablist-modes="SKYWARS,DUELS">KDR</button><button type="button" data-tablist-field="wlr">WLR</button><button type="button" data-tablist-field="finals" data-tablist-modes="BEDWARS">Final kills</button><button type="button" data-tablist-field="wins">Wins</button><button type="button" data-tablist-field="ws">Winstreak</button><button type="button" data-tablist-field="guild" data-tablist-modes="BEDWARS,SKYWARS">Guild tag</button><button type="button" data-tablist-field="ping" data-tablist-modes="BEDWARS,SKYWARS">Ping</button>
                                                     </div>
                                                 </div>
                                                 <div class="tablist-field-section">
@@ -4057,6 +4095,13 @@
                                             </div>
 
                                             <div class="nametag-audience-list">
+                                                <section class="nametag-audience-card" data-nametag-audience="duels" tabindex="0">
+                                                    <div class="nametag-audience-head"><h3>Duels</h3></div>
+                                                    <div class="nametag-slot-grid">
+                                                        <label>Before name<select id="nametag-duels-prefix"><option value="none">None</option><option value="wlr">WLR</option><option value="kdr">KDR</option><option value="wins">Wins</option><option value="ws">Winstreak</option></select></label>
+                                                        <label>After name<select id="nametag-duels-suffix"><option value="none">None</option><option value="wlr">WLR</option><option value="kdr">KDR</option><option value="wins">Wins</option><option value="ws">Winstreak</option></select></label>
+                                                    </div>
+                                                </section>
                                                 <section class="nametag-audience-card" data-nametag-audience="teammates" tabindex="0">
                                                     <div class="nametag-audience-head">
                                                         <div><span class="nametag-audience-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><circle cx="16" cy="8" r="3"/><path d="M2.5 19c.4-4 2.2-6 5.5-6s5.1 2 5.5 6M10.5 19c.4-4 2.2-6 5.5-6s5.1 2 5.5 6"/></svg></span><div><h3>Teammates</h3><small>Your own team</small></div></div>
@@ -4654,14 +4699,19 @@
             minSkywarsLevel: document.getElementById('min-sw-level'),
             countTags: document.getElementById('count-tags'),
             tabStatsEnabled: document.getElementById('tab-stats-enabled'),
+            tabStatsShowFirstRush: document.getElementById('tab-stats-show-first-rush'),
+            tabStatsShowRankedFirstRush: document.getElementById('tab-stats-show-ranked-first-rush'),
             tabResourcesEnabled: document.getElementById('tab-resources-enabled'),
             tabPhasesEnabled: document.getElementById('tab-phases-enabled'),
             tabStatsPreset: document.getElementById('tab-stats-preset'),
+            tabStatsTagDisplayMode: document.getElementById('tab-stats-tag-display-mode'),
             tabStatsLabelStyle: document.getElementById('tab-stats-label-style'),
             autoScanOnGameStart: document.getElementById('auto-scan-on-game-start'),
             shareTagsAuto: document.getElementById('share-tags-auto'),
             shareTagsFancy: document.getElementById('share-tags-fancy'),
             shareTagsTeamSummary: document.getElementById('share-tags-team-summary'),
+            shareTagsPlayersMethod: document.getElementById('share-tags-players-method'),
+            shareTagsAutoMethod: document.getElementById('share-tags-auto-method'),
             shareTagsColorLocal: document.getElementById('share-tags-color-local'),
             shareTagsMonthlyFkdr: document.getElementById('share-tags-monthly-fkdr'),
             shareTagsIncludeTagged: document.getElementById('share-tags-include-tagged'),
@@ -4713,6 +4763,8 @@
             nametagOverlayEnabled: document.getElementById('nametag-overlay-enabled'),
             nametagStarBracketsEnabled: document.getElementById('nametag-star-brackets-enabled'),
             nametagTagDisplayMode: document.getElementById('nametag-tag-display-mode'),
+            nametagDuelsPrefix: document.getElementById('nametag-duels-prefix'),
+            nametagDuelsSuffix: document.getElementById('nametag-duels-suffix'),
             nametagTeammatesEnabled: document.getElementById('nametag-teammates-enabled'),
             nametagTeammatesPrefix: document.getElementById('nametag-teammates-prefix'),
             nametagTeammatesPrefixFallback: document.getElementById('nametag-teammates-prefix-fallback'),
@@ -4749,14 +4801,19 @@
             'scanMode',
             'countTags',
             'tabStatsEnabled',
+            'tabStatsShowFirstRush',
+            'tabStatsShowRankedFirstRush',
             'tabResourcesEnabled',
             'tabPhasesEnabled',
             'tabStatsPreset',
+            'tabStatsTagDisplayMode',
             'tabStatsLabelStyle',
             'autoScanOnGameStart',
             'shareTagsAuto',
             'shareTagsFancy',
             'shareTagsTeamSummary',
+            'shareTagsPlayersMethod',
+            'shareTagsAutoMethod',
             'shareTagsColorLocal',
             'shareTagsMonthlyFkdr',
             'shareTagsIncludeTagged',
@@ -4807,6 +4864,8 @@
             'nametagOverlayEnabled',
             'nametagStarBracketsEnabled',
             'nametagTagDisplayMode',
+            'nametagDuelsPrefix',
+            'nametagDuelsSuffix',
             'nametagTeammatesEnabled',
             'nametagTeammatesPrefix',
             'nametagTeammatesPrefixFallback',
@@ -5215,8 +5274,9 @@
             wlr: 'WLR', finals: 'Final kills', wins: 'Wins', ws: 'Winstreak', guild: 'Guild tag', ping: 'Ping'
         };
         const TABLIST_DEFAULT_LAYOUTS = {
-            BEDWARS: ['name', 'stars', 'fkdr', 'wlr', 'tags'],
-            SKYWARS: ['stars', 'name', 'wlr', 'kdr', 'tags']
+            BEDWARS: ['stars', 'name', 'fkdr', 'tags', 'ws'],
+            SKYWARS: ['stars', 'name', 'wlr', 'kdr', 'tags'],
+            DUELS: ['name', 'wlr', 'kdr', 'tags']
         };
         const TABLIST_PRESETS = {
             BEDWARS: {
@@ -5228,6 +5288,11 @@
                 compact: ['name', 'kdr'],
                 balanced: ['stars', 'name', 'kdr', 'tags'],
                 detailed: ['stars', 'name', 'tags', 'kdr', 'wlr', 'wins', 'ws', 'ping']
+            },
+            DUELS: {
+                compact: ['name', 'wlr'],
+                balanced: TABLIST_DEFAULT_LAYOUTS.DUELS,
+                detailed: ['name', 'wlr', 'kdr', 'wins', 'ws', 'tags']
             }
         };
         const TABLIST_EXAMPLE_PLAYERS = [
@@ -5236,11 +5301,18 @@
             { name: 'FuryUser', current: true, team: 'green', stars: '88✫', tags: 'PARTY', fkdr: '1.94', dailyfkdr: '2.25', weeklyfkdr: '1.88', monthlyfkdr: '2.04', kdr: '1.72', wlr: '0.96', finals: '1,840', wins: '510', ws: '3', guild: 'NEST', ping: '51ms' },
             { name: 'NewPlayer', team: 'yellow', stars: '28✫', tags: '', fkdr: '0.46', dailyfkdr: '0.60', weeklyfkdr: '0.51', monthlyfkdr: '0.49', kdr: '0.71', wlr: '0.38', finals: '214', wins: '62', ws: '0', guild: '', ping: '91ms' }
         ];
+        const TABLIST_LABEL_STYLE_KEYS = {
+            BEDWARS: 'tabStatsBedwarsLabelStyle',
+            SKYWARS: 'tabStatsSkywarsLabelStyle',
+            DUELS: 'tabStatsDuelsLabelStyle'
+        };
+        let tabStatsLabelStyles = { BEDWARS: 'compact', SKYWARS: 'compact', DUELS: 'compact' };
         let tabStatsPreviewMode = 'BEDWARS';
         let tablistOrderDrag = null;
         let tabStatsEditorLayouts = {
             BEDWARS: TABLIST_DEFAULT_LAYOUTS.BEDWARS.slice(),
-            SKYWARS: TABLIST_DEFAULT_LAYOUTS.SKYWARS.slice()
+            SKYWARS: TABLIST_DEFAULT_LAYOUTS.SKYWARS.slice(),
+            DUELS: TABLIST_DEFAULT_LAYOUTS.DUELS.slice()
         };
 
         function currentMinecraftUsername() {
@@ -5249,6 +5321,7 @@
         }
 
         function normalizeTabStatsLayout(value, mode) {
+            if (mode === 'DUELS') return require('./app_config').normalizeTabStatsFields(value, mode);
             const allowed = mode === 'BEDWARS'
                 ? TABLIST_FIELDS.filter(field => field !== 'kdr')
                 : TABLIST_FIELDS.filter(field => !['fkdr', 'dailyfkdr', 'weeklyfkdr', 'monthlyfkdr', 'finals'].includes(field));
@@ -5287,18 +5360,19 @@
                 button.tabIndex = selected ? 0 : -1;
             });
             document.querySelectorAll('[data-tablist-field]').forEach(button => {
-                const availableModes = button.dataset.tablistModes?.split(',') || ['BEDWARS', 'SKYWARS'];
+                const availableModes = button.dataset.tablistModes?.split(',') || ['BEDWARS', 'SKYWARS', 'DUELS'];
                 button.classList.toggle('mode-unavailable', !availableModes.includes(mode));
                 button.classList.toggle('active', layout.includes(button.dataset.tablistField));
                 button.setAttribute('aria-pressed', String(layout.includes(button.dataset.tablistField)));
             });
             if (ids.tabStatsPreset) ids.tabStatsPreset.value = currentTabStatsPreset(mode);
-            document.getElementById('tablist-preview-title').textContent = mode === 'BEDWARS' ? 'BED WARS' : 'SKY WARS';
+            ids.tabStatsLabelStyle.value = tabStatsLabelStyles[mode];
+            document.getElementById('tablist-preview-title').textContent = mode === 'BEDWARS' ? 'BED WARS' : mode === 'DUELS' ? 'DUELS' : 'SKY WARS';
             document.getElementById('tablist-preview-width').textContent = `${layout.length} field${layout.length === 1 ? '' : 's'}`;
             document.getElementById('tablist-preview-shell')?.classList.toggle('preview-disabled', !ids.tabStatsEnabled?.checked);
 
             const previewRows = document.getElementById('tablist-preview-rows');
-            if (previewRows) require('./src/launcher/renderer/launcher_ingame_appearance').renderTab({document,layout,mode,style:ids.tabStatsLabelStyle?.value || 'compact',enabled:Boolean(ids.tabStatsEnabled?.checked),footerSettings:collectBedwarsTabSettings()});
+            if (previewRows) require('./src/launcher/renderer/launcher_ingame_appearance').renderTab({document,layout,mode,style:ids.tabStatsLabelStyle?.value || 'compact',enabled:Boolean(ids.tabStatsEnabled?.checked),tagDisplayMode:ids.tabStatsTagDisplayMode.value,footerSettings:collectBedwarsTabSettings()});
 
             const orderList = document.getElementById('tablist-order-list');
             if (orderList) orderList.innerHTML = layout.map((field, index) => (
@@ -5307,6 +5381,7 @@
             if (ids.showTagsInTabStats) ids.showTagsInTabStats.checked = true;
             refreshCustomStatSelect(ids.tabStatsPreset);
             refreshCustomStatSelect(ids.tabStatsLabelStyle);
+            refreshCustomStatSelect(ids.tabStatsTagDisplayMode);
         }
 
         function markTabStatsLayoutChanged() {
@@ -5346,6 +5421,11 @@
             markTabStatsLayoutChanged();
         });
         ids.tabStatsLabelStyle?.addEventListener('change', () => {
+            tabStatsLabelStyles[tabStatsPreviewMode] = ids.tabStatsLabelStyle.value;
+            renderTabStatsEditor();
+            scheduleFeatureAutoSave();
+        });
+        ids.tabStatsTagDisplayMode.addEventListener('change', () => {
             renderTabStatsEditor();
             scheduleFeatureAutoSave();
         });
@@ -5689,7 +5769,7 @@
             const rankSelect = select.id === 'nickroll-rank';
             const nickrollSelect = rankSelect || select.id === 'nickroll-skinMode';
             const nickrollLabel = rankSelect ? 'Nickname rank' : 'Skin';
-            const searchable = !nickrollSelect && !['tab-stats-preset', 'tab-stats-label-style', 'nametag-tag-display-mode', 'auto-dodge-leave-mode', 'bedwars-lobby-scoreboard-style', 'bedwars-lobby-scoreboard-decimals', 'lobby-spam-sensitivity'].includes(select.id);
+            const searchable = !nickrollSelect && !['tab-stats-preset', 'tab-stats-label-style', 'tab-stats-tag-display-mode', 'nametag-tag-display-mode', 'auto-dodge-leave-mode', 'bedwars-lobby-scoreboard-style', 'bedwars-lobby-scoreboard-decimals', 'lobby-spam-sensitivity'].includes(select.id);
             const optionMarkup = option => {
                 const label = option?.textContent || 'Choose a stat';
                 if (!rankSelect) return escapeHtml(label);
@@ -5905,6 +5985,7 @@
             mfkdr: { text: '5.14', className: 'stat-fkdr' }, mwlr: { text: '1.76', className: 'stat-wlr' }, mwins: { text: '+166', className: 'stat-wlr' }, mfinals: { text: '+612', className: 'stat-star' }
         });
         const NAMETAG_PREVIEW_PLAYERS = {
+            duels: { label: 'Duels preview' },
             teammates: { label: 'Teammate preview' },
             threats: { label: 'Threat preview' },
             others: { label: 'Other player preview' }
@@ -6162,6 +6243,10 @@
 
         function renderNametagPreview(audience = nametagPreviewAudience) {
             refreshCustomStatSelect(ids.nametagTagDisplayMode);
+            if (audience === 'duels') {
+                refreshCustomStatSelect(ids.nametagDuelsPrefix);
+                refreshCustomStatSelect(ids.nametagDuelsSuffix);
+            }
             if (!Object.prototype.hasOwnProperty.call(NAMETAG_PREVIEW_PLAYERS, audience)) audience = 'threats';
             nametagPreviewAudience = audience;
             document.querySelectorAll('[data-preview-audience]').forEach(button => {
@@ -6184,7 +6269,7 @@
             const prefixEl = document.getElementById('nametag-preview-prefix');
             const suffixEl = document.getElementById('nametag-preview-suffix');
             const masterEnabled = Boolean(ids.nametagOverlayEnabled?.checked);
-            const audienceEnabled = Boolean(enabledControl?.checked);
+            const audienceEnabled = audience === 'duels' || Boolean(enabledControl?.checked);
 
             if (!stage || !prefixEl || !suffixEl) return;
             const previewVisible = syncNametagViewerRenderState();
@@ -6247,6 +6332,8 @@
             ids.nametagOverlayEnabled,
             ids.nametagStarBracketsEnabled,
             ids.nametagTagDisplayMode,
+            ids.nametagDuelsPrefix,
+            ids.nametagDuelsSuffix,
             ids.nametagTeammatesEnabled,
             ids.nametagTeammatesPrefix,
             ids.nametagTeammatesPrefixFallback,
@@ -6366,6 +6453,7 @@
             if (!preview) return;
             const fancy = Boolean(ids.shareTagsFancy?.checked);
             const summary = Boolean(ids.shareTagsTeamSummary?.checked);
+            const autoMethod = Boolean(ids.shareTagsAutoMethod?.checked);
             const recolor = Boolean(ids.shareTagsColorLocal?.checked);
             const individualOptions = document.getElementById('share-individual-options');
             if (individualOptions) individualOptions.hidden = summary;
@@ -6376,8 +6464,10 @@
             if (ids.shareTagsIncludeTagged?.checked) included.add('tagged');
             if (ids.shareTagsIncludeNicks?.checked) included.add('nicks');
             if (ids.shareTagsIncludeThreats?.checked) included.add('threats');
-            const { buildTeamSummaryPreviewEntries, formatLine, formatLineComponent } = require('./src/overlay/shareTags');
-            const entries = summary
+            const { buildAutoSharePreviewEntries, buildTeamSummaryPreviewEntries, formatLine, formatLineComponent } = require('./src/overlay/shareTags');
+            const entries = autoMethod
+                ? buildAutoSharePreviewEntries(included, fancy, recolor, monthly)
+                : summary
                 ? buildTeamSummaryPreviewEntries(8, included, recolor)[0].entries
                 : [
                     { category: 'tagged', row: { name: 'RushGod', team: 'RED', stars: 460, fkdr: 8.42, uTag: 'Blatant' } },
@@ -6390,13 +6480,13 @@
                         component: recolor ? formatLineComponent(previewRow, 'BEDWARS', included, fancy) : null
                     };
                 });
-            const lines = entries.map(entry => recolor
+            const lines = entries.map(entry => recolor && entry.component
                 ? require('./src/launcher/renderer/launcher_denick_format').legacyHtml(require('./features/minecraft_chat').extractFormattedText(entry.component))
                 : escapeHtml(entry.line));
             preview.innerHTML = lines.map(line => `<div class="party-chat-line">${header}<span class="party-message${recolor ? ' is-recolored' : ''}">${line}</span></div>`).join('');
         }
 
-        [ids.shareTagsFancy, ids.shareTagsTeamSummary, ids.shareTagsColorLocal, ids.shareTagsMonthlyFkdr,
+        [ids.shareTagsFancy, ids.shareTagsTeamSummary, ids.shareTagsPlayersMethod, ids.shareTagsAutoMethod, ids.shareTagsColorLocal, ids.shareTagsMonthlyFkdr,
             ids.shareTagsIncludeTagged, ids.shareTagsIncludeNicks, ids.shareTagsIncludeThreats].filter(Boolean).forEach(control => {
             control.addEventListener('change', renderPartySharePreview);
         });
@@ -6517,11 +6607,14 @@
                     anticheatTeamAlertsEnabled: ids.anticheatTeamAlertsEnabled.checked,
                     anticheatPartyBroadcastEnabled: ids.anticheatPartyBroadcastEnabled.checked,
                     tabStatsEnabled: ids.tabStatsEnabled.checked,
+                    tabStatsShowFirstRush: ids.tabStatsShowFirstRush.checked,
+                    tabStatsShowRankedFirstRush: ids.tabStatsShowRankedFirstRush.checked,
                     ...collectBedwarsTabSettings(),
                     autoScanOnGameStart: true,
                     shareTagsAuto: ids.shareTagsAuto.checked,
                     shareTagsFancy: ids.shareTagsFancy.checked,
-                    shareTagsTeamSummary: ids.shareTagsTeamSummary.checked,
+                    shareTagsTeamSummary: !ids.shareTagsPlayersMethod.checked,
+                    shareTagsAutoMethod: ids.shareTagsAutoMethod.checked,
                     shareTagsColorLocal: ids.shareTagsColorLocal.checked,
                     shareTagsMonthlyFkdr: ids.shareTagsMonthlyFkdr.checked,
                     shareTagsGroupByTeam: true,
@@ -6582,7 +6675,11 @@
                     showTagsInTabStats: ids.showTagsInTabStats.checked,
                     tabStatsBedwarsFields: tabStatsLayoutForSave('BEDWARS'),
                     tabStatsSkywarsFields: tabStatsLayoutForSave('SKYWARS'),
-                    tabStatsLabelStyle: ids.tabStatsLabelStyle.value,
+                    tabStatsDuelsFields: tabStatsLayoutForSave('DUELS'),
+                    nametagDuelsPrefix: ids.nametagDuelsPrefix.value,
+                    nametagDuelsSuffix: ids.nametagDuelsSuffix.value,
+                    tabStatsTagDisplayMode: ids.tabStatsTagDisplayMode.value,
+                    ...Object.fromEntries(Object.entries(TABLIST_LABEL_STYLE_KEYS).map(([mode, key]) => [key, tabStatsLabelStyles[mode]])),
                     tabStatsShowKillRatio: tabStatsEditorLayouts.BEDWARS.includes('fkdr') || tabStatsEditorLayouts.SKYWARS.includes('kdr'),
                     tabStatsShowWinRatio: tabStatsEditorLayouts.BEDWARS.includes('wlr') || tabStatsEditorLayouts.SKYWARS.includes('wlr'),
                     nametagOverlayEnabled: ids.nametagOverlayEnabled.checked,
@@ -6705,10 +6802,14 @@
             ids.scanMode,
             ids.countTags,
             ids.tabStatsEnabled,
+            ids.tabStatsShowFirstRush,
+            ids.tabStatsShowRankedFirstRush,
             ids.autoScanOnGameStart,
             ids.shareTagsAuto,
             ids.shareTagsFancy,
             ids.shareTagsTeamSummary,
+            ids.shareTagsPlayersMethod,
+            ids.shareTagsAutoMethod,
             ids.shareTagsColorLocal,
             ids.shareTagsMonthlyFkdr,
             ids.shareTagsIncludeTagged,
@@ -6759,6 +6860,8 @@
             ids.nametagOverlayEnabled,
             ids.nametagStarBracketsEnabled,
             ids.nametagTagDisplayMode,
+            ids.nametagDuelsPrefix,
+            ids.nametagDuelsSuffix,
             ids.nametagTeammatesEnabled,
             ids.nametagTeammatesPrefix,
             ids.nametagTeammatesPrefixFallback,
@@ -7958,6 +8061,8 @@
             ids.anticheatPartyBroadcastEnabled.checked = featureOn('anticheatPartyBroadcastEnabled', true);
             syncAntiCheatDetectorControls();
             ids.tabStatsEnabled.checked = featureOn('tabStatsEnabled', false);
+            ids.tabStatsShowFirstRush.checked = featureOn('tabStatsShowFirstRush', false);
+            ids.tabStatsShowRankedFirstRush.checked = featureOn('tabStatsShowRankedFirstRush', false);
             const bedwarsTab = normalizeBedwarsTabSettings(features);
             ids.tabResourcesEnabled.checked = bedwarsTab.tabResourcesEnabled;
             ids.tabPhasesEnabled.checked = bedwarsTab.tabPhasesEnabled;
@@ -7966,7 +8071,9 @@
             ids.autoScanOnGameStart.checked = true;
             ids.shareTagsAuto.checked = featureOn('shareTagsAuto', false);
             ids.shareTagsFancy.checked = featureOn('shareTagsFancy', false);
-            ids.shareTagsTeamSummary.checked = featureOn('shareTagsTeamSummary', true);
+            if (featureOn('shareTagsAutoMethod', false)) ids.shareTagsAutoMethod.checked = true;
+            else if (featureOn('shareTagsTeamSummary', true)) ids.shareTagsTeamSummary.checked = true;
+            else ids.shareTagsPlayersMethod.checked = true;
             ids.shareTagsColorLocal.checked = featureOn('shareTagsColorLocal', true);
             ids.shareTagsMonthlyFkdr.checked = featureOn('shareTagsMonthlyFkdr', true);
             ids.shareTagsIncludeTagged.checked = featureOn('shareTagsIncludeTagged', true);
@@ -8037,10 +8144,15 @@
             if (!tablistOrderDrag) {
                 tabStatsEditorLayouts = {
                     BEDWARS: normalizeTabStatsLayout(features.tabStatsBedwarsFields, 'BEDWARS'),
-                    SKYWARS: normalizeTabStatsLayout(features.tabStatsSkywarsFields, 'SKYWARS')
+                    SKYWARS: normalizeTabStatsLayout(features.tabStatsSkywarsFields, 'SKYWARS'),
+                    DUELS: normalizeTabStatsLayout(features.tabStatsDuelsFields, 'DUELS')
                 };
             }
-            ids.tabStatsLabelStyle.value = ['compact', 'full', 'value'].includes(features.tabStatsLabelStyle) ? features.tabStatsLabelStyle : 'compact';
+            ids.tabStatsTagDisplayMode.value = features.tabStatsTagDisplayMode === 'acronyms' ? 'acronyms' : 'full';
+            tabStatsLabelStyles = Object.fromEntries(Object.entries(TABLIST_LABEL_STYLE_KEYS).map(([mode, key]) => {
+                const style = features[key] ?? features.tabStatsLabelStyle;
+                return [mode, ['compact', 'full', 'value'].includes(style) ? style : 'compact'];
+            }));
             renderTabStatsEditor();
             ids.nametagOverlayEnabled.checked = featureOn('nametagOverlayEnabled', false);
             ids.nametagStarBracketsEnabled.checked = featureOn('nametagStarBracketsEnabled', true);
@@ -8055,6 +8167,8 @@
                 const value = legacyNametagStats[features[key]] || features[key];
                 return nametagStats.includes(value) ? value : fallback;
             };
+            ids.nametagDuelsPrefix.value = nametagStatValue('nametagDuelsPrefix', 'wlr');
+            ids.nametagDuelsSuffix.value = nametagStatValue('nametagDuelsSuffix', 'kdr');
             ids.nametagTeammatesEnabled.checked = featureOn('nametagTeammatesEnabled', false);
             ids.nametagTeammatesPrefix.value = nametagStatValue('nametagTeammatesPrefix', 'none');
             ids.nametagTeammatesSuffix.value = nametagStatValue('nametagTeammatesSuffix', 'fkdr');
@@ -9936,7 +10050,7 @@
         }
 
         function showMicrosoftLoginCode(data) {
-            document.dispatchEvent(new CustomEvent('onboarding-code',{detail:data}));
+            if (!document.dispatchEvent(new CustomEvent('onboarding-code', {detail: data, cancelable: true}))) return;
             latestMicrosoftLogin = {
                 code: data?.code || '',
                 url: data?.url || 'https://www.microsoft.com/link',
@@ -10691,11 +10805,14 @@
                     anticheatTeamAlertsEnabled: ids.anticheatTeamAlertsEnabled.checked,
                     anticheatPartyBroadcastEnabled: ids.anticheatPartyBroadcastEnabled.checked,
                     tabStatsEnabled: ids.tabStatsEnabled.checked,
+                    tabStatsShowFirstRush: ids.tabStatsShowFirstRush.checked,
+                    tabStatsShowRankedFirstRush: ids.tabStatsShowRankedFirstRush.checked,
                     ...collectBedwarsTabSettings(),
                     autoScanOnGameStart: true,
                     shareTagsAuto: ids.shareTagsAuto.checked,
                     shareTagsFancy: ids.shareTagsFancy.checked,
-                    shareTagsTeamSummary: ids.shareTagsTeamSummary.checked,
+                    shareTagsTeamSummary: !ids.shareTagsPlayersMethod.checked,
+                    shareTagsAutoMethod: ids.shareTagsAutoMethod.checked,
                     shareTagsColorLocal: ids.shareTagsColorLocal.checked,
                     shareTagsMonthlyFkdr: ids.shareTagsMonthlyFkdr.checked,
                     shareTagsGroupByTeam: true,
@@ -10754,7 +10871,11 @@
                     showTagsInTabStats: ids.showTagsInTabStats.checked,
                     tabStatsBedwarsFields: tabStatsLayoutForSave('BEDWARS'),
                     tabStatsSkywarsFields: tabStatsLayoutForSave('SKYWARS'),
-                    tabStatsLabelStyle: ids.tabStatsLabelStyle.value,
+                    tabStatsDuelsFields: tabStatsLayoutForSave('DUELS'),
+                    nametagDuelsPrefix: ids.nametagDuelsPrefix.value,
+                    nametagDuelsSuffix: ids.nametagDuelsSuffix.value,
+                    tabStatsTagDisplayMode: ids.tabStatsTagDisplayMode.value,
+                    ...Object.fromEntries(Object.entries(TABLIST_LABEL_STYLE_KEYS).map(([mode, key]) => [key, tabStatsLabelStyles[mode]])),
                     tabStatsShowKillRatio: tabStatsEditorLayouts.BEDWARS.includes('fkdr') || tabStatsEditorLayouts.SKYWARS.includes('kdr'),
                     tabStatsShowWinRatio: tabStatsEditorLayouts.BEDWARS.includes('wlr') || tabStatsEditorLayouts.SKYWARS.includes('wlr'),
                     nametagOverlayEnabled: ids.nametagOverlayEnabled.checked,
@@ -11784,6 +11905,7 @@
             document, clipboard, nativeImage, invoke: (channel, ...args) => channel === 'session:action'
                 ? invokeHistoryMutation(channel, ...args) : ipcRenderer.invoke(channel, ...args),
             navigate: activatePage, settingsPage: activateSettingsSubpage, getState: () => state, refresh,
+            openExternal: url => shell.openExternal(url),
             removeAccount: async account => {
                 accountGeneration++;
                 try {
@@ -11809,7 +11931,7 @@
             }
         });
         designA = require('./src/launcher/renderer/launcher_design_a.js').mount({ document, navigate: activatePage, settingsPage: activateSettingsSubpage, getState: () => state, showIngame: key => furyDesign.showIngame(key), startProxy, stopProxy, checkDust: checkEnderDust, invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args), settingsIcon: furySettingsIcon });
-        [ids.tabStatsPreset, ids.tabStatsLabelStyle, ids.nametagTagDisplayMode, document.getElementById('nickroll-rank'), document.getElementById('nickroll-skinMode')].forEach(createCustomStatSelect);
+        [ids.tabStatsPreset, ids.tabStatsLabelStyle, ids.tabStatsTagDisplayMode, ids.nametagTagDisplayMode, ids.nametagDuelsPrefix, ids.nametagDuelsSuffix, document.getElementById('nickroll-rank'), document.getElementById('nickroll-skinMode')].forEach(createCustomStatSelect);
         initializeGlobalSearch();
 
         require('./src/launcher/renderer/launcher_shutdown').installRendererShutdown(ipcRenderer, async () => {
@@ -11843,8 +11965,10 @@
                     else { activatePage('settings'); activateSettingsSubpage(destination.category, false); }
                     let control = destination.control && document.getElementById(destination.control);
                     // A changelog link must not change the player's sharing mode.
-                    // Point to its Players/Teams choice when individual options are hidden.
-                    if (control?.closest('#share-individual-options')?.hidden) control = document.getElementById('share-tags-team-summary');
+                    // Point to the selected sharing method when individual options are hidden.
+                    if (control === ids.shareTagsTeamSummary || control?.closest('#share-individual-options')?.hidden) {
+                        control = document.querySelector('input[name="share-method"]:checked');
+                    }
                     const pane = control?.closest('[data-ingame]');
                     if (pane) furyDesign.showIngame(pane.dataset.ingame);
                     control?.closest('details')?.setAttribute('open', '');

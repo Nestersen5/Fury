@@ -244,16 +244,21 @@ function extractDuelsInfoFromScoreboard(lines = []) {
 function bedwarsDuelsIntroMode(value = '') {
     const clean = stripFmt(value).trim();
     const heading = clean.split(/\r?\n/)[0].trim();
-    if (/^bed\s*wars(?:\s+rush)?\s+duels?$/i.test(heading)) return heading;
+    if (/^bed(?:\s*wars(?:\s+rush)?|\s+rush)\s+duels?$/i.test(heading)) return heading;
     if (/^destroy the enemy bed and then eliminate them!$/i.test(clean)) return 'Bed Wars Duel';
     return null;
+}
+
+function isDuelsLobbyScoreboard(title = '', lines = []) {
+    if (stripFmt(title).trim().toUpperCase() !== 'DUELS') return false;
+    return lines.some(line => /^(?:duel other players with\s*:|\/duel\s+<player>)$/i.test(stripFmt(line).trim()));
 }
 
 // Explicit Bed Wars Duels titles are authoritative before detail lines arrive.
 // Generic DUELS titles still need Mode/Opponent evidence to exclude the lobby.
 function isDuelsScoreboard(title = '', lines = []) {
     const compactTitle = stripFmt(title).toUpperCase().replace(/[^A-Z]/g, '');
-    if (/^BEDWARS(?:RUSH)?DUELS?$/.test(compactTitle)) return true;
+    if (/^BED(?:WARS(?:RUSH)?|RUSH)DUELS?$/.test(compactTitle)) return true;
     if (lines.some(line => {
         const mode = stripFmt(line).trim().match(/^mode\s*:\s*(.+)$/i)?.[1];
         return mode && bedwarsDuelsIntroMode(mode);
@@ -271,6 +276,7 @@ module.exports = {
     extractDuelsInfoFromScoreboard,
     isDuelsScoreboard,
     bedwarsDuelsIntroMode,
+    isDuelsLobbyScoreboard,
     looksLikeIgn,
     SCOREBOARD_NAME_TO_ID
 };

@@ -2,7 +2,6 @@
 
 const { mergeTextureProperties } = require('./skinTextures.js');
 const { rewriteChatRanks } = require('./chatRanks.js');
-const { extractText, stripAnsi } = require('../../features/minecraft_chat');
 
 // Render a known nicked player under their REAL IGN in-game.
 //
@@ -98,6 +97,8 @@ function createDenickDisplayNames({
     // host uses this hook to destroy/re-spawn that one entity after a live
     // name or skin change.
     onProfileReissued = () => {},
+    // Existing in-match entities keep their spawn-time name until despawn.
+    getDeferredEntityId = () => null,
     // Skin replacement is deliberately separate from name replacement. The
     // lookup is asynchronous and returns Mojang-signed `textures` properties;
     // until it resolves, the original Hypixel profile remains on screen.
@@ -115,8 +116,10 @@ function createDenickDisplayNames({
 
     // What the client currently holds, keyed by the name it was sent under.
     const sentProfiles = new Map();  // nameKey -> the ADD_PLAYER entry forwarded
-    const sentTeams = new Map();     // nameKey -> Set<team id>
+    const sentTeams = new Map();     // nameKey -> current team id
     const sentScores = new Map();    // nameKey -> Map<objective, value>
+    const deferredEntityNames = new Map(); // profile nameKey -> { name, entityId }
+    let belowNameObjective = '';
     const originalProfileProperties = new Map(); // uuid -> Hypixel's original properties
     const skinOverrides = new Map(); // uuid -> nameKey currently using the real skin
     const skinRequests = new Map();  // uuid -> in-flight real-skin lookup
@@ -297,6 +300,7 @@ function createDenickDisplayNames({
         if (nickKeyValue === realKey) return;
 
         const profile = sentProfiles.get(realKey);
+        moveScoreboardEntries(real, nick, nick, profile);
         if (profile) {
             const restored = { ...profile, name: nick };
             const uuid = profileUuid(restored);
@@ -305,26 +309,6 @@ function createDenickDisplayNames({
             if (uuid && skinOverrides.get(uuid) === realKey) skinOverrides.set(uuid, nickKeyValue);
             reissueProfile(restored);
             if (skinReplacementEnabled() && skinName) scheduleRealSkin(skinName, restored, nickKeyValue);
-        }
-
-        const teams = sentTeams.get(realKey);
-        if (teams) {
-            sentTeams.delete(realKey);
-            sentTeams.set(nickKeyValue, mergeSets(sentTeams.get(nickKeyValue), teams));
-            teams.forEach((team) => {
-                emit('scoreboard_team', { team, mode: 4, players: [real] });
-                emit('scoreboard_team', { team, mode: 3, players: [nick] });
-            });
-        }
-
-        const scores = sentScores.get(realKey);
-        if (scores) {
-            sentScores.delete(realKey);
-            sentScores.set(nickKeyValue, scores);
-            scores.forEach((value, objective) => {
-                emit('scoreboard_score', { itemName: real, scoreName: objective, action: 1 });
-                emit('scoreboard_score', { itemName: nick, scoreName: objective, value, action: 0 });
-            });
         }
     }
 
@@ -436,9 +420,6 @@ function createDenickDisplayNames({
 
     // Re-issue every entry the client was already given under `nick`.
     //
-    // Order within each pair is retire-then-add: the client keys team
-    // membership and scores by name, so the stale entry has to go or it lingers
-    // forever under a name nothing else refers to.
     function converge(nick, real, skinName = real) {
         const oldKey = nameKey(nick);
         const newKey = nameKey(real);
@@ -449,6 +430,7 @@ function createDenickDisplayNames({
         // immediately; an entity that is already spawned keeps the old name
         // until it respawns, because 1.8 bakes the profile in at spawn time.
         const profile = sentProfiles.get(oldKey);
+        moveScoreboardEntries(nick, real, nick, profile);
         if (profile) {
             const renamed = { ...profile, name: real };
             const uuid = profileUuid(renamed);
@@ -458,15 +440,29 @@ function createDenickDisplayNames({
             reissueProfile(renamed);
             if (skinName) scheduleRealSkin(skinName, renamed);
         }
+    }
 
-        const teams = sentTeams.get(oldKey);
-        if (teams) {
+    // The tab profile updates immediately. While a visible entity still uses
+    // an older name, keep its team membership and below-name score in sync too.
+    function moveScoreboardEntries(from, to, nick, profile) {
+        const oldKey = nameKey(from);
+        const newKey = nameKey(to);
+        let deferred = deferredEntityNames.get(oldKey);
+        if (!deferred) {
+            const entityId = getDeferredEntityId(nick, profileUuid(profile));
+            if (entityId != null) deferred = { name: from, entityId };
+        }
+        deferredEntityNames.delete(oldKey);
+        const keepOld = deferred?.name === from;
+        const alreadyOnEntity = deferred?.name === to;
+        if (deferred && !alreadyOnEntity) deferredEntityNames.set(newKey, deferred);
+
+        const team = sentTeams.get(oldKey);
+        if (team) {
             sentTeams.delete(oldKey);
-            sentTeams.set(newKey, mergeSets(sentTeams.get(newKey), teams));
-            teams.forEach((team) => {
-                emit('scoreboard_team', { team, mode: 4, players: [nick] });
-                emit('scoreboard_team', { team, mode: 3, players: [real] });
-            });
+            sentTeams.set(newKey, team);
+            if (!keepOld) emit('scoreboard_team', { team, mode: 4, players: [from] });
+            if (!alreadyOnEntity) emit('scoreboard_team', { team, mode: 3, players: [to] });
         }
 
         const scores = sentScores.get(oldKey);
@@ -474,16 +470,26 @@ function createDenickDisplayNames({
             sentScores.delete(oldKey);
             sentScores.set(newKey, scores);
             scores.forEach((value, objective) => {
-                emit('scoreboard_score', { itemName: nick, scoreName: objective, action: 1 });
-                emit('scoreboard_score', { itemName: real, scoreName: objective, value, action: 0 });
+                if (!keepOld || objective !== belowNameObjective) {
+                    emit('scoreboard_score', { itemName: from, scoreName: objective, action: 1 });
+                }
+                if (!alreadyOnEntity || objective !== belowNameObjective) {
+                    emit('scoreboard_score', { itemName: to, scoreName: objective, value, action: 0 });
+                }
             });
         }
     }
 
-    function mergeSets(into, from) {
-        if (!into) return from;
-        from.forEach(value => into.add(value));
-        return into;
+    function releaseEntityNames(entityIds = null) {
+        for (const [key, { name, entityId }] of deferredEntityNames) {
+            if (entityIds && !entityIds.includes(entityId)) continue;
+            deferredEntityNames.delete(key);
+            const team = sentTeams.get(key);
+            if (team) emit('scoreboard_team', { team, mode: 4, players: [name] });
+            if (sentScores.get(key)?.has(belowNameObjective)) {
+                emit('scoreboard_score', { itemName: name, scoreName: belowNameObjective, action: 1 });
+            }
+        }
     }
 
     // Every rewrite runs inline on the clientbound packet path. This codebase's
@@ -562,40 +568,40 @@ function createDenickDisplayNames({
 
         // The team itself is gone, so it cannot be holding a stale name.
         if (mode === 1) {
-            if (team) sentTeams.forEach(teams => teams.delete(team));
+            if (team) {
+                for (const [key, currentTeam] of sentTeams) if (currentTeam === team) sentTeams.delete(key);
+            }
             return data;
         }
 
         if (!Array.isArray(data.players) || data.players.length === 0) return data;
 
         let changed = false;
-        const players = data.players.map((player) => {
+        const players = [];
+        for (const player of data.players) {
             const real = displayNameFor(player);
             if (real) changed = true;
             const sent = real || player;
+            players.push(sent);
             // Team entries are not always player names — the sidebar hacks push
             // arbitrary text through here — so only track ones that could be.
-            if (team && isRenderableName(sent)) {
-                if (mode === 4) dropTeamMember(sent, team);
-                else if (mode === 0 || mode === 3) addTeamMember(sent, team);
+            if (!team || !isRenderableName(sent)) continue;
+            const key = nameKey(sent);
+            if (mode === 4) {
+                if (sentTeams.get(key) !== team) continue;
+                sentTeams.delete(key);
+            } else if (mode === 0 || mode === 3) {
+                sentTeams.set(key, team);
+            } else continue;
+
+            const deferred = deferredEntityNames.get(key);
+            if (deferred) {
+                players.push(deferred.name);
+                changed = true;
             }
-            return sent;
-        });
+        }
 
         return changed ? { ...data, players } : data;
-    }
-
-    function addTeamMember(name, team) {
-        const key = nameKey(name);
-        if (!sentTeams.has(key)) sentTeams.set(key, new Set());
-        sentTeams.get(key).add(team);
-    }
-
-    function dropTeamMember(name, team) {
-        const teams = sentTeams.get(nameKey(name));
-        if (!teams) return;
-        teams.delete(team);
-        if (teams.size === 0) sentTeams.delete(nameKey(name));
     }
 
     // Rewrite a scoreboard score entry.
@@ -613,20 +619,42 @@ function createDenickDisplayNames({
             if (isRenderableName(sent)) {
                 const key = nameKey(sent);
                 const objective = String(data.scoreName || '');
+                const deferred = deferredEntityNames.get(key);
                 if (Number(data.action) === 1) {
                     const scores = sentScores.get(key);
+                    if (deferred && belowNameObjective && scores?.has(belowNameObjective)
+                        && (!objective || objective === belowNameObjective)) {
+                        emit('scoreboard_score', { ...data, itemName: deferred.name });
+                    }
                     if (scores) {
                         scores.delete(objective);
-                        if (scores.size === 0) sentScores.delete(key);
+                        if (!objective || scores.size === 0) sentScores.delete(key);
                     }
                 } else {
                     if (!sentScores.has(key)) sentScores.set(key, new Map());
                     sentScores.get(key).set(objective, data.value);
+                    if (deferred && objective && objective === belowNameObjective) {
+                        emit('scoreboard_score', { ...data, itemName: deferred.name });
+                    }
                 }
             }
 
             return real ? { ...data, itemName: real } : data;
         });
+    }
+
+    function setBelowNameObjective(objective) {
+        if (objective === belowNameObjective) return;
+        for (const [key, { name }] of deferredEntityNames) {
+            const scores = sentScores.get(key);
+            if (belowNameObjective && scores?.has(belowNameObjective)) {
+                emit('scoreboard_score', { itemName: name, scoreName: belowNameObjective, action: 1 });
+            }
+            if (objective && scores?.has(objective)) {
+                emit('scoreboard_score', { itemName: name, scoreName: objective, value: scores.get(objective), action: 0 });
+            }
+        }
+        belowNameObjective = objective;
     }
 
     // Chat components can contain text in a root component, nested `extra`
@@ -643,66 +671,18 @@ function createDenickDisplayNames({
                 return data;
             }
 
-            // Keep both identities in the automatic party announcement: replacing
-            // its nick would make it say the real player is nicked as themselves.
-            const visibleText = stripAnsi(extractText(message));
-            if (/^Party > .*?: \[Denick\] [A-Za-z0-9_]{3,16} is nicked as [A-Za-z0-9_]{3,16} \| \d+★ FKDR [\d.]+ WLR [\d.]+ WS \d+$/.test(visibleText)) return data;
-
-            const replaceNames = (text) => String(text).replace(/[A-Za-z0-9_]{3,16}/g, (name) => {
+            const resolveName = (name) => {
                 let real = null;
                 try {
                     real = resolveRealName(name, 'chat');
                 } catch (error) {
                     logger.error?.('[Denick] Real-IGN chat lookup failed:', error?.message || error);
                 }
-                return isRenderableName(real) && nameKey(real) !== nameKey(name) ? real : name;
-            });
-
-            const rewriteComponent = (component) => {
-                if (typeof component === 'string') {
-                    const text = replaceNames(component);
-                    return { value: text, changed: text !== component };
-                }
-                if (Array.isArray(component)) {
-                    let changed = false;
-                    const value = component.map((child) => {
-                        const rewritten = rewriteComponent(child);
-                        changed ||= rewritten.changed;
-                        return rewritten.value;
-                    });
-                    return { value: changed ? value : component, changed };
-                }
-                if (!component || typeof component !== 'object') return { value: component, changed: false };
-
-                let changed = false;
-                let value = component;
-                const copy = () => {
-                    if (value === component) value = { ...component };
-                    return value;
-                };
-
-                if (typeof component.text === 'string') {
-                    const text = replaceNames(component.text);
-                    if (text !== component.text) {
-                        copy().text = text;
-                        changed = true;
-                    }
-                }
-                ['extra', 'with'].forEach((key) => {
-                    if (component[key] === undefined) return;
-                    const rewritten = rewriteComponent(component[key]);
-                    if (rewritten.changed) {
-                        copy()[key] = rewritten.value;
-                        changed = true;
-                    }
-                });
-                return { value, changed };
+                return isRenderableName(real) && nameKey(real) !== nameKey(name) ? real : null;
             };
 
-            const rankedMessage = rewriteChatRanks(message, resolveChatRankedName);
-            const rewritten = rewriteComponent(rankedMessage);
-            return rewritten.changed || rankedMessage !== message
-                ? { ...data, message: JSON.stringify(rewritten.value) } : data;
+            const rewritten = rewriteChatRanks(message, resolveChatRankedName, resolveName);
+            return rewritten === message ? data : { ...data, message: JSON.stringify(rewritten) };
         });
     }
 
@@ -712,6 +692,14 @@ function createDenickDisplayNames({
         if (packetName === 'player_info') return rewritePlayerInfo(data, action);
         if (packetName === 'scoreboard_team') return rewriteTeamPacket(data);
         if (packetName === 'scoreboard_score') return rewriteScorePacket(data);
+        if (packetName === 'scoreboard_display_objective' && data?.position === 2) setBelowNameObjective(data.name || '');
+        if (packetName === 'scoreboard_objective' && data?.action === 1) {
+            if (data.name === belowNameObjective) belowNameObjective = '';
+            for (const [key, scores] of sentScores) {
+                scores.delete(data.name);
+                if (!scores.size) sentScores.delete(key);
+            }
+        }
         if (packetName === 'chat') return rewriteChatPacket(data);
         return data;
     }
@@ -734,6 +722,8 @@ function createDenickDisplayNames({
         sentProfiles.clear();
         sentTeams.clear();
         sentScores.clear();
+        deferredEntityNames.clear();
+        belowNameObjective = '';
         originalProfileProperties.clear();
         skinOverrides.clear();
         skinRequests.clear();
@@ -748,6 +738,7 @@ function createDenickDisplayNames({
         rewriteScorePacket,
         rewriteChatPacket,
         rewriteClientbound,
+        releaseEntityNames,
         refreshNameReplacement: syncNameReplacementToggle,
         refreshRenames,
         refreshSavedMappings,

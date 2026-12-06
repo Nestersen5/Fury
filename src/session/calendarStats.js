@@ -4,15 +4,29 @@
 // Stored timestamps remain UTC; the launcher's saved timezone controls grouping.
 const FIELDS = ['wins','losses','kills','deaths','finals','finalDeaths','beds','bedsLost','assists','games','stars'];
 const formatters = new Map();
+const labelFormatters = new Map();
+const labelOptions = {
+    monthly: { month: 'long', year: 'numeric' },
+    daily: { month: 'short', day: 'numeric', year: 'numeric' },
+    weekStart: { month: 'short', day: 'numeric' },
+    weekday: { weekday: 'short' }
+};
 function validTimezone(zone) {
     try { new Intl.DateTimeFormat('en', { timeZone: zone }).format(); return zone; }
     catch { return 'UTC'; }
 }
-function dayAt(at, zone) {
+function dayFormatter(zone) {
+    if (typeof zone === 'string' && formatters.has(zone)) return formatters.get(zone);
     zone = validTimezone(zone);
     if (!formatters.has(zone)) formatters.set(zone, new Intl.DateTimeFormat('en-CA', { timeZone: zone, year:'numeric', month:'2-digit', day:'2-digit' }));
-    const parts = Object.fromEntries(formatters.get(zone).formatToParts(at).map(p => [p.type,p.value]));
+    return formatters.get(zone);
+}
+function formattedDay(at, formatter) {
+    const parts = Object.fromEntries(formatter.formatToParts(at).map(p => [p.type,p.value]));
     return `${parts.year}-${parts.month}-${parts.day}`;
+}
+function dayAt(at, zone) {
+    return formattedDay(at, dayFormatter(zone));
 }
 const civil = day => Date.parse(`${day}T00:00:00Z`);
 const shiftDay = (day, count) => new Date(civil(day) + count * 86400000).toISOString().slice(0,10);
@@ -25,18 +39,28 @@ function nextPeriod(day, kind) {
     if (kind !== 'monthly') return shiftDay(day, kind === 'weekly' ? 7 : 1);
     const d = new Date(civil(day)); d.setUTCMonth(d.getUTCMonth()+1); return d.toISOString().slice(0,10);
 }
+function formatLabel(day, kind) {
+    if (!labelFormatters.has(kind)) {
+        labelFormatters.set(kind, new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', ...labelOptions[kind] }));
+    }
+    return labelFormatters.get(kind).format(new Date(civil(day)));
+}
 function periodLabel(start, kind) {
-    const fmt = (day, options) => new Date(civil(day)).toLocaleDateString('en-US', { timeZone:'UTC', ...options });
-    if (kind === 'monthly') return fmt(start,{month:'long',year:'numeric'});
-    if (kind === 'daily') return fmt(start,{month:'short',day:'numeric',year:'numeric'});
+    if (kind !== 'weekly') return formatLabel(start, kind);
     const end = shiftDay(nextPeriod(start,kind),-1);
-    return `${fmt(start,{month:'short',day:'numeric'})} – ${fmt(end,{month:'short',day:'numeric',year:'numeric'})}`;
+    return `${formatLabel(start, 'weekStart')} – ${formatLabel(end, 'daily')}`;
 }
 // Binary search for the next civil midnight handles 23/25-hour DST days and
 // timezones with non-hour offsets without depending on the machine timezone.
 function nextMidnight(at, zone) {
-    const day = dayAt(at,zone); let lo = Math.floor(at), hi = lo + 48*3600000;
-    while (hi-lo>1) { const mid=Math.floor((lo+hi)/2); if(dayAt(mid,zone)===day)lo=mid;else hi=mid; }
+    return findNextMidnight(at, dayFormatter(zone));
+}
+function findNextMidnight(at, formatter) {
+    // Comparing dates within one formatter only needs the formatted value.
+    // Extract date parts for the civil keys used by the calendar buckets.
+    const day = formatter.format(at);
+    let lo = Math.floor(at), hi = lo + 48*3600000;
+    while (hi-lo>1) { const mid=Math.floor((lo+hi)/2); if(formatter.format(mid)===day)lo=mid;else hi=mid; }
     return hi;
 }
 function addMode(target, source, includeSubmodes = true, located = source.local === true) {
@@ -83,7 +107,7 @@ function finishMode(out) {
     return mode;
 }
 
-function aggregate(sessions, kind, zone, now) {
+function aggregate(sessions, kind, formatter, now, midnightByStart) {
     const buckets=new Map();
     const get=(day,session)=>{
         const start=periodStart(day,kind);
@@ -95,11 +119,17 @@ function aggregate(sessions, kind, zone, now) {
         // lastSeen is the last observed connection, so an idle/offline launcher
         // cannot manufacture tracked playtime by repeatedly opening this view.
         const end=Math.max(session.startedAt,Math.min(now,session.endedAt||session.lastSeen||session.startedAt));
-        const first=dayAt(session.startedAt,zone),last=dayAt(end,zone);
+        const first=formattedDay(session.startedAt,formatter),last=formattedDay(end,formatter);
         const touched=new Set();
-        for(let at=session.startedAt;at<end;) {
-            const until=Math.min(end,nextMidnight(at,zone));
-            const bucket=get(dayAt(at,zone),session);bucket.intervals.push([at,until]);touched.add(bucket);at=until;
+        for(let at=session.startedAt,day=first;at<end;) {
+            let midnight = midnightByStart?.get(at);
+            if (midnight === undefined) {
+                midnight = findNextMidnight(at, formatter);
+                midnightByStart?.set(at, midnight);
+            }
+            const until=Math.min(end,midnight);
+            const bucket=get(day,session);bucket.intervals.push([at,until]);touched.add(bucket);at=until;
+            if(at<end)day=formattedDay(at,formatter);
         }
         const firstBucket=get(first,session);touched.add(firstBucket);
         if(periodStart(first,kind)===periodStart(last,kind)) {
@@ -111,12 +141,12 @@ function aggregate(sessions, kind, zone, now) {
         // A delayed API response can contain several earlier matches. If that
         // sample spans a boundary, its timestamp cannot locate each result.
         const uncertainModes=new Set(games.filter(g=>!g.stats||['pending','unverified'].includes(g.verificationStatus)||g.statsSource==='events'||
-            (g.stats.games>1&&(!g.from||periodStart(dayAt(g.from,zone),kind)!==periodStart(dayAt(g.at,zone),kind)))).map(g=>g.mode));
+            (g.stats.games>1&&(!g.from||periodStart(formattedDay(g.from,formatter),kind)!==periodStart(formattedDay(g.at,formatter),kind)))).map(g=>g.mode));
         const seen=new Set();const sums=new Map();const allocations=new Map();
         const allocation=bucket=>{if(!allocations.has(bucket))allocations.set(bucket,new Map());return allocations.get(bucket);};
         for(const game of games) {
             if(seen.has(game.id))continue;seen.add(game.id);
-            const bucket=get(dayAt(game.at,zone),session);touched.add(bucket);
+            const bucket=get(formattedDay(game.at,formatter),session);touched.add(bucket);
             if(!game.stats){bucket.partial=true;continue;}
             const located=['local','events'].includes(game.statsSource) || game.stats.local===true
                 || (game.statsSource==='api' && game.verificationStatus==='verified'
@@ -159,10 +189,14 @@ function aggregate(sessions, kind, zone, now) {
 function buildCalendarStats(sessions=[], {kind='weekly',timeZone='UTC',now=Date.now(),mode=''}={}) {
     if(!['daily','weekly','monthly'].includes(kind))kind='weekly';
     timeZone=validTimezone(timeZone);
+    const formatter=dayFormatter(timeZone);
     const selected=sessions.map(s=>({...s,modes:(s.modes||[]).filter(m=>!mode||m.mode===mode),games:(s.games||[]).filter(g=>!mode||g.mode===mode)})).filter(s=>s.modes.length);
-    const daily=aggregate(selected,'daily',timeZone,now);
-    const periods=kind==='daily'?daily:aggregate(selected,kind,timeZone,now);
-    const today=dayAt(now,timeZone);
+    // Both passes split the same intervals. Reuse their midnight searches
+    // within this build, with the original timestamp and timezone.
+    const midnightByStart = kind === 'daily' ? null : new Map();
+    const daily=aggregate(selected,'daily',formatter,now,midnightByStart);
+    const periods=kind==='daily'?daily:aggregate(selected,kind,formatter,now,midnightByStart);
+    const today=formattedDay(now,formatter);
     return periods.map(period=>{
         const end=nextPeriod(period.start,kind);
         const days=[];for(let day=period.start;day<end;day=shiftDay(day,1))days.push(day);
@@ -173,7 +207,7 @@ function buildCalendarStats(sessions=[], {kind='weekly',timeZone='UTC',now=Date.
                 sessionIds:period.sessionIds,activeDays:contributions.length,
                 chart:kind==='daily'?null:{title:'Games by day',entries:days.map(day=>{
                     const data=contributions.find(d=>d.start===day);
-                    return {id:day,label:kind==='weekly'?new Date(civil(day)).toLocaleDateString('en-US',{timeZone:'UTC',weekday:'short'}):String(Number(day.slice(-2))),
+                    return {id:day,label:kind==='weekly'?formatLabel(day,'weekday'):String(Number(day.slice(-2))),
                         future:day>today,modes:data?.modes||[],partial:data?.partial||false};
                 })}
             }};
