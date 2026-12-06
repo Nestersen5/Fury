@@ -235,7 +235,7 @@ module.exports = async function verify({ page, output, profile }) {
         const colors = await page.$eval('[data-api-test="hypixel"]', el => ({foreground:getComputedStyle(el).color,background:getComputedStyle(el).backgroundColor}));
         const luminance = value => value.match(/[\d.]+/g).slice(0,3).map(Number).map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((sum,x,i)=>sum+x*[.2126,.7152,.0722][i],0);
         const values=[luminance(colors.foreground),luminance(colors.background)].sort((a,b)=>a-b);
-        assert((values[1]+.05)/(values[0]+.05)>=4.5,`Test key contrast must remain readable for ${accent}/${color}`);
+        assert((values[1]+.05)/(values[0]+.05)>=4.5,`Test key contrast must remain readable for ${accent}/${color}: ${colors.foreground} on ${colors.background}`);
     }
     await page.evaluate('NesterTheme.apply("graphite",false);NesterTheme.applyAccent("custom",false,"#0022cc")');
     console.log('PASS Six themes at normal/minimum sizes and readable key-test text with dark/light/custom accents');

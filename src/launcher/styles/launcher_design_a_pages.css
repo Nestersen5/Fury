@@ -303,6 +303,8 @@
 #fury-design-a .da-api-page .da-key-field [data-key-toggle] { flex:none!important;display:grid!important;place-items:center!important;width:44px!important;min-height:44px!important;height:44px!important;margin:0 3px!important;padding:10px!important;font-size:0!important;border:0!important;background:none!important;color:var(--fury-muted)!important; }
 #fury-design-a .da-key-field [data-key-toggle] svg { display:block!important;width:20px!important;height:20px!important;margin:0!important; }
 #fury-design-a .da-api-page [data-api-test] { min-height:50px!important;height:auto!important;padding:12px 24px!important;font-size:16px!important;color:var(--da-key-ink,var(--fury-selection-ink))!important; }
+/* Accent fills and their contrasting text must switch together. */
+#fury-design-a :is(.da-api-page [data-api-test], .fury-onboarding .primary) { transition-property:border-color!important; }
 #fury-design-a .da-key-tools { display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:16px; }
 #fury-design-a #hypixel-key-dashboard { min-height:36px!important;height:auto!important;padding:6px 0!important;border:0!important;background:none!important;color:var(--fury-text)!important;text-decoration:underline;text-underline-offset:4px;font-size:15px!important; }
 #fury-design-a .da-api-page .da-key-details { margin:0 0 0 auto;padding:0;border:0;font-size:14px;color:var(--fury-muted); }

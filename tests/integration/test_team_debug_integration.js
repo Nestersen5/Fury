@@ -125,7 +125,8 @@ require(${JSON.stringify(path.join(root, 'src/stats/fetch.js'))}).createStatsFet
             assert.strictEqual(row.registryTeam, expected, `${name}: registry membership`);
             const tab = report.client.tab.find(entry => entry.uuid.replace(/-/g, '') === row.uuid.replace(/-/g, ''));
             const display = JSON.parse(tab.displayName);
-            assert.strictEqual(display.extra[0].text.trim(), expected[0], `${name}: outgoing tab marker`);
+            const text = display.extra.map(component => component.text).join('');
+            assert(text.includes(`${expected[0]} ${name}`), `${name}: outgoing tab marker in ${text}`);
         }
         assert.strictEqual(report.state.myTeam, 'Green');
         for (const [name, color] of [['WhitePlayer', 15], ['GreenPlayer', 10], ['RedPlayer', 12], ['YellowPlayer', 14], ['BlueMate', 9]]) {
