@@ -3,6 +3,7 @@
 // Production proxy, 1.8.9 packets and writer, with a loopback upstream and
 // synthetic profiles. No saved accounts, API keys or live storage are used.
 const assert = require('node:assert/strict');
+const { getCiphers } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -37,6 +38,7 @@ require(${resolve('../../src/stats/fetch')}).createStatsFetch = () => ({getPlaye
     uuid:owner?.uuid,displayname:name,stats:{Duels:{wins:10,losses:5,kills:20,deaths:5}}}})});
 `);
     const env = cleanEnvironment(directory, root, cosmetic, blocked);
+    if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
     const upstream = mc.createServer({ host: '127.0.0.1', port: upstreamPort,
         'online-mode': false, version: '1.8.9', keepAlive: false });
     let peer, player, child, rejoining = false;
@@ -69,9 +71,10 @@ require(${resolve('../../src/stats/fetch')}).createStatsFetch = () => ({getPlaye
         player.on('error', () => {});
         await eventually(() => assert(peer), 'Upstream login');
         await eventually(() => {
-            assert.equal(player.compressionThreshold, 256 * 1024);
+            const localThreshold = getCiphers().includes('aes-128-cfb8') ? 256 * 1024 : 256;
+            assert.equal(player.compressionThreshold, localThreshold);
             assert.equal(peer.compressionThreshold, 256);
-        }, 'Negotiating separate local and upstream compression thresholds');
+        }, 'Negotiating compression for the proxy runtime and upstream');
         const bulk = {
             skyLightSent: true,
             meta: [{ x: 0, z: 0, bitMap: 65535 }, { x: 1, z: 0, bitMap: 65535 }],

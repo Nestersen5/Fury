@@ -1,13 +1,17 @@
 'use strict';
 
 const net = require('net');
+const { getCiphers } = require('node:crypto');
 const { ownListener } = require('../bootstrap/shutdownResources');
 
-// A normal 1.8 chunk fits below this threshold. Large packets still use
-// compression, and the upstream connection keeps its negotiated threshold.
+// Electron can lack native CFB8. On those runtimes, keep the protocol's
+// default compression so its JavaScript cipher processes fewer bytes.
+const hasNativeCfb8 = getCiphers().includes('aes-128-cfb8');
+// With native encryption, ordinary chunks can skip redundant compression.
 const LOCAL_COMPRESSION_THRESHOLD = 256 * 1024;
 
 function configureLocalCompression(client) {
+    if (!hasNativeCfb8) return;
     const write = client.write;
     const setThreshold = client.setCompressionThreshold;
     if (typeof setThreshold !== 'function') return;

@@ -211,6 +211,14 @@
         "Nicked players keep their team color and health while Fury updates their name or skin without making their character snap.",
         "Denick keeps nicknames as typed in chat and in party announcements."
       ]
+    },
+    {
+      "version": "1.3.1",
+      "features": [],
+      "improvements": [],
+      "fixes": [
+        "Fixed severe freezes when joining Hypixel or loading into a new lobby."
+      ]
     }
   ]
 }
