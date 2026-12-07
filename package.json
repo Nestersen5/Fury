@@ -1,7 +1,7 @@
 {
   "name": "customproxynodejs",
   "productName": "Fury",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "main": "launcher.js",
   "engines": {
     "node": "^22.12.0 || ^24.0.0"
@@ -17,7 +17,7 @@
     "test:wdr": "node tests/features/test_watchdog_report.js && node tests/integration/test_watchdog_report_proxy.js",
     "test:party": "node tests/features/test_party_nickname_sharing.js && node tests/features/test_party_coordination.js && node tests/features/test_party_coordination_relay.js && node tests/features/test_party_arrival_check.js && node tests/features/test_party_arrival.js && node tests/features/test_party_tracking.js && node tests/integration/test_party_coordination.js && node tests/integration/test_party_coordination_proxy.js && node tests/integration/test_party_split_toggle.js",
     "test:denicks": "node tests/features/test_denick_history_index.js && node --test tests/features/test_denick_identity.js && node --test tests/features/test_denick_persistence.js tests/features/test_auto_stats_denick.js tests/features/test_denick_examples.js tests/features/test_denick_stat_gaps.js tests/features/test_denick_message_preview.js && node tests/features/test_denick_party_announcements.js && node tests/features/test_teammate_nick_auto_save.js && node tests/features/test_roster_identity.js && node tests/integration/test_teammate_nick_auto_save.js && node tests/integration/test_saved_denick_party_broadcast.js && node tests/integration/test_denick_rejoin_priority.js",
-    "test:compatibility": "node tests/platform/test_launcher_instance.js && node tests/platform/test_desktop_listeners.js",
+    "test:compatibility": "node --test tests/unit/test_minecraft_cfb8.js && node tests/platform/test_launcher_instance.js && node tests/platform/test_desktop_listeners.js",
     "test:instance-native": "node tests/platform/test_launcher_instance_native.js",
     "start": "electron .",
     "denick:inspect": "electron scripts/denick-inspector/main.js",

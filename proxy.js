@@ -1,4 +1,4 @@
-const mc = require('minecraft-protocol');
+const mc = require('./src/net/minecraftProtocol');
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
