@@ -70,6 +70,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/Fury extracted"
           ditto -x -k release/mac-portable/Fury-Portable-*-mac-${{ matrix.arch }}.zip "$RUNNER_TEMP/Fury extracted"
           codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/Fury extracted/Fury.app"
+          ELECTRON_RUN_AS_NODE=1 "$RUNNER_TEMP/Fury extracted/Fury.app/Contents/MacOS/Fury" --test tests/unit/test_minecraft_cfb8.js
           node scripts/smoke_packaged_app.js "$RUNNER_TEMP/Fury extracted/Fury.app"
           node scripts/verify_packaged_runtime.js "$RUNNER_TEMP/Fury extracted/Fury.app" "release/mac-portable/ZIP-RUNTIME-${{ matrix.arch }}.json"
           codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/Fury extracted/Fury.app"
