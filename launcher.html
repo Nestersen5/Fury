@@ -3823,7 +3823,7 @@
                             <div class="feature-section settings-subpage" data-settings-subpage="denick">
                                 <div class="feature-section-title">
                                     <h2>Nicknames</h2>
-                                    <div class="note">Choose how Fury finds the real account behind a nick and what happens when a match is found.</div>
+                                    <div class="note">Set up pregame nick alerts and choose how Fury matches and displays nicknames.</div>
                                 </div>
                                 <div class="settings-subgroup denick-settings-group">
                                     <div class="settings-subgroup-head"><h3>Nickname Detection</h3></div>
@@ -3856,6 +3856,19 @@
                                         </section>
                                     </section>
                                 </div>
+                                <section class="fury-nickname-section" aria-labelledby="lobby-nick-alerts-title">
+                                    <h3 id="lobby-nick-alerts-title">Pregame nick alerts</h3>
+                                    <div class="fury-nickname-rows">
+                                        <div class="fury-nickname-row settings-search-item">
+                                            <div class="fury-nickname-copy"><h4>Alert when a possible nick joins</h4><small>Show a message in your Minecraft chat when a join name doesn't appear in the player list.</small></div>
+                                            <div class="feature-toggle"><label class="switch fury-chip"><input id="lobby-nick-alerts-enabled" type="checkbox" aria-label="Alert when a possible nick joins"><span class="fury-chip-label">Enabled</span></label></div>
+                                        </div>
+                                        <div class="fury-nickname-row settings-search-item">
+                                            <div class="fury-nickname-copy"><h4><label for="lobby-nick-alerts-delay">Wait before checking</label></h4><small>Give the player list time to update.</small></div>
+                                            <select id="lobby-nick-alerts-delay"><option value="1">1 second</option><option value="2">2 seconds</option><option value="3">3 seconds</option></select>
+                                        </div>
+                                    </div>
+                                </section>
                             </div>
 
                             <div class="feature-section settings-subpage" data-settings-subpage="overlay">
@@ -4730,6 +4743,8 @@
             enderDustReminderEnabled: document.getElementById('ender-dust-reminder-enabled'),
             enderDustReminderThreshold: document.getElementById('ender-dust-reminder-threshold'),
             gamblerGeorgeReminderEnabled: document.getElementById('gambler-george-reminder-enabled'),
+            lobbyNickAlertsEnabled: document.getElementById('lobby-nick-alerts-enabled'),
+            lobbyNickAlertsDelaySeconds: document.getElementById('lobby-nick-alerts-delay'),
             autoSkinDenickEnabled: document.getElementById('auto-skin-denick-enabled'),
             autoStatsDenickEnabled: document.getElementById('auto-stats-denick-enabled'),
             shareOwnNicknameEnabled: document.getElementById('share-own-nickname-enabled'),
@@ -4833,6 +4848,8 @@
             'enderDustReminderThreshold',
             'gamblerGeorgeReminderEnabled',
             'partyOverviewEnabled',
+            'lobbyNickAlertsEnabled',
+            'lobbyNickAlertsDelaySeconds',
             'autoSkinDenickEnabled',
             'autoStatsDenickEnabled',
             'shareOwnNicknameEnabled',
@@ -6636,6 +6653,8 @@
                     enderDustReminderThreshold: Number(ids.enderDustReminderThreshold.value),
                     gamblerGeorgeReminderEnabled: ids.gamblerGeorgeReminderEnabled.checked,
                     partyOverviewEnabled: true,
+                    lobbyNickAlertsEnabled: ids.lobbyNickAlertsEnabled.checked,
+                    lobbyNickAlertsDelaySeconds: Number(ids.lobbyNickAlertsDelaySeconds.value),
                     autoSkinDenickEnabled: ids.autoSkinDenickEnabled.checked,
                     autoStatsDenickEnabled: ids.autoStatsDenickEnabled.checked,
                     shareOwnNicknameEnabled: ids.shareOwnNicknameEnabled.checked,
@@ -6828,6 +6847,8 @@
             ids.enderDustReminderEnabled,
             ids.enderDustReminderThreshold,
             ids.gamblerGeorgeReminderEnabled,
+            ids.lobbyNickAlertsEnabled,
+            ids.lobbyNickAlertsDelaySeconds,
             ids.autoSkinDenickEnabled,
             ids.autoStatsDenickEnabled,
             ids.shareOwnNicknameEnabled,
@@ -8102,6 +8123,8 @@
                 ? Math.min(300, Math.max(1, Math.round(Number(features.enderDustReminderThreshold))))
                 : 250;
             ids.gamblerGeorgeReminderEnabled.checked = featureOn('gamblerGeorgeReminderEnabled', true);
+            ids.lobbyNickAlertsEnabled.checked = featureOn('lobbyNickAlertsEnabled', false);
+            ids.lobbyNickAlertsDelaySeconds.value = require('./src/denick/lobbyNickAlerts').normalizeLobbyNickAlertDelay(features.lobbyNickAlertsDelaySeconds);
             ids.autoSkinDenickEnabled.checked = featureOn('autoSkinDenickEnabled', true);
             ids.autoStatsDenickEnabled.checked = featureOn('autoStatsDenickEnabled', true);
             ids.shareOwnNicknameEnabled.checked = featureOn('shareOwnNicknameEnabled', true);
@@ -10832,6 +10855,8 @@
                     enderDustReminderThreshold: Number(ids.enderDustReminderThreshold.value),
                     gamblerGeorgeReminderEnabled: ids.gamblerGeorgeReminderEnabled.checked,
                     partyOverviewEnabled: true,
+                    lobbyNickAlertsEnabled: ids.lobbyNickAlertsEnabled.checked,
+                    lobbyNickAlertsDelaySeconds: Number(ids.lobbyNickAlertsDelaySeconds.value),
                     autoSkinDenickEnabled: ids.autoSkinDenickEnabled.checked,
                     autoStatsDenickEnabled: ids.autoStatsDenickEnabled.checked,
                     shareOwnNicknameEnabled: ids.shareOwnNicknameEnabled.checked,

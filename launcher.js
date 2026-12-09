@@ -1263,6 +1263,7 @@ function settingChanges(before, after) {
     add('Lobby scoreboard FKDR decimal digits', before.features?.bedwarsLobbyScoreboardDecimals ?? 4, after.features?.bedwarsLobbyScoreboardDecimals ?? 4);
     addList('Chat triggers', before.chatTriggers?.triggers || [], after.chatTriggers?.triggers || []);
     add('Lobby spam sensitivity', before.features?.lobbySpamSensitivity || 'balanced', after.features?.lobbySpamSensitivity || 'balanced');
+    add('Pregame nick alert delay (seconds)', before.features?.lobbyNickAlertsDelaySeconds ?? 1, after.features?.lobbyNickAlertsDelaySeconds ?? 1);
     const shareMethod = features => features?.shareTagsAutoMethod ? 'Auto' : features?.shareTagsTeamSummary ? 'Teams' : 'Players';
     add('Share as', shareMethod(before.features), shareMethod(after.features));
     [
@@ -1289,6 +1290,7 @@ function settingChanges(before, after) {
         ['Gambler George reminder', 'gamblerGeorgeReminderEnabled'],
         ['Auto skin denick', 'autoSkinDenickEnabled'],
         ['Auto stats denick', 'autoStatsDenickEnabled'],
+        ['Pregame nick alerts', 'lobbyNickAlertsEnabled'],
         ['Denick chat announcements', 'denickChatAnnouncementsEnabled'],
         ['Lobby message stats', 'lobbyChatStatsEnabled'],
         ['Lobby stats mentions', 'lobbyChatStatsMentionEnabled'],
@@ -2093,6 +2095,8 @@ handleLauncherRequest('settings:save-features', async (event, settings) => {
         // Progress is owned by the live proxy. Never let a launcher form save
         // overwrite a win that arrived after its last health poll.
         gamblerGeorgeReminderState: before.features?.gamblerGeorgeReminderState,
+        lobbyNickAlertsEnabled: settings?.features?.lobbyNickAlertsEnabled ?? before.features?.lobbyNickAlertsEnabled,
+        lobbyNickAlertsDelaySeconds: settings?.features?.lobbyNickAlertsDelaySeconds ?? before.features?.lobbyNickAlertsDelaySeconds,
         autoSkinDenickEnabled: settings?.features?.autoSkinDenickEnabled ?? before.features?.autoSkinDenickEnabled,
         autoStatsDenickEnabled: settings?.features?.autoStatsDenickEnabled ?? before.features?.autoStatsDenickEnabled,
         autoSaveTeammateNicknames: true,

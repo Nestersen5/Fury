@@ -1,62 +1,47 @@
 # Unreleased changes
 
-Changes awaiting a future release or announcement. Fury 1.2.1 was published on
-2026-11-10. Nickname sharing's online service was deployed on 2026-11-07;
+Changes awaiting a future release or announcement. Fury 1.3.2 was published on
+2026-12-07. Nickname sharing's online service was deployed on 2026-11-07;
 the app support already shipped in 1.1.4. Live two-player Hypixel verification
 remains outstanding. Development notes below retain earlier verification history.
 
-Future app changes will be compared with published Fury 1.2.1. Development notes
+Future app changes will be compared with published Fury 1.3.2. Development notes
 retain earlier comparisons and verification history.
 See [the baseline audit](CHANGELOG_BASELINE_AUDIT.md) for evidence and exclusions.
 
 ## New features
 
-- Use `/apikey usage` to see recent API request counts and open the saved CSV to compare usage across days.
-- See basic Bed Wars stats in pregame chat, scans, Tab Stats, and nametags when your Hypixel key is unavailable and Aurora has no stats for a player.
-- Use `/history`, `/name`, or `/nh` to see past Minecraft usernames and when they changed.
-- Follow a first-launch guide to sign in and add Fury servers to Minecraft.
-- Remove saved nickname matches in chat with `/denick remove` and a nickname or real IGN.
-- Use Aurora for Auto Dodge, overall Duels stats, and Bed Wars daily, weekly, and monthly stats.
-- Choose Auto in Share to keep small scans detailed and large scans short in party chat.
-- Customize Duels Tab Stats and nametags from the launcher.
-- See WLR and KDR for the current Duels mode in Tab, including Bed Wars Rush.
-- See a pink [FRESH] tag in Tab and above Bed Wars opponents with 0 or 1 stars and no match stats.
-- Outside Doubles, see a gold [TEAMWIPER] tag in Tab when a Bed Wars opponent final-kills every member of another team of two or more.
-- Use First Rush for maps that have first rush and Strongest Team First Rush for maps that don’t.
+- Get private pregame alerts for possible nicks in Bed Wars and Duels, with a running total that skips teammates whose nicks you’ve saved.
 
 ## Improvements
 
-- Share includes FKDR when an enemy is flagged for their Bed Wars stars.
 
-- Choose acronyms for player tags in Tab Stats, including a light yellow [R] for Replays.
-- See positive Bed Wars winstreaks in Tab Stats from Hypixel, Aurora, or Khadow.
-- Choose a seasonal theme in less space and see a preview beside each Christmas effect switch.
-- Party split warnings repeat less often while you’re waiting in a Bed Wars lobby.
-- Launcher animations are on by default and respect your device’s reduced-motion setting.
-- Fury automatically uses Hypixel, falls back to Aurora when your Hypixel key is unavailable, and uses Khadow for basic Bed Wars stats if needed.
-- Save any possible Auto Denick match from chat, including matches found from finals or beds alone.
-- The `/duels` card is easier to scan, with mode links above the stats.
-- Duels nametag stats appear sooner, and automatic scans start as soon as Fury knows the opponent and mode.
-- Pick a Daily Reward card in chat with `/1`, `/2`, or `/3`.
-- Auto Denick shows possible matches sooner while it checks who is behind a nick.
-- See the equipped kill message next to possible and confirmed Auto Denick matches, including Random and Random Favorite.
-- Manual `/denick` searches finish sooner and the results are easier to read.
-- Period stats and account refreshes are faster when you have a long session history.
 
 ## Bug fixes
 
-- Players no longer jump to the top of Tab when they turn invisible while Fury nametags are enabled.
-- Tab Stats and nametag stats clear when you return to the Duels lobby.
-- Scans and pregame chat no longer fill up with errors when Aurora is missing player stats.
-- Signing in retries brief connection failures and gives clearer guidance when Fury can’t load your Java profile.
-- Bed Wars Rush nametags show Rush stats even when the sidebar only says Bed Wars.
-- Ping, Urchin, and tag commands give clearer feedback when a player lookup fails.
-- Joining a match, saving stats, or loading a long session history no longer freezes gameplay.
-- Fury relays newly loaded terrain with less delay in busy areas.
-- Nicked players keep their team color and health while Fury updates their name or skin without making their character snap.
-- Denick keeps nicknames as typed in chat and in party announcements.
+- Fixed missing nametags for other spectators after you’re final-killed in Bed Wars.
 
 ## Development notes
+
+- Duels uses the same join-name check and alert settings as Bed Wars. Minecraft 1.8.9 loopback tests verified alerts in Bed Wars Duel and Classic Duel waiting rooms, including join chat before the waiting-room sidebar finishes loading, cancellation at match start, and a fresh count in the next waiting room. Live Hypixel Duels remains unverified. This change awaits a release.
+
+- Pregame alerts check the saved nickname and current party or Bed Wars team when the join timer expires. Saved teammate nicks are excluded from the alert and total. Players with no join message never enter the check. Targeted tests cover these cases, including a nickname saved during the delay and a party change before the check. Live Hypixel behavior remains unverified. This change awaits a release.
+
+- The pregame alert reads `Pregame » Nick joined (3 nicks in total)` after three distinct detections in the same lobby. Tests verified case-insensitive counting, lobby resets, pink message text, a light green number, and dark gray parentheses and surrounding text in the Minecraft chat packet. The alert omits the join name, and the launcher no longer offers the show-name setting. Live Minecraft rendering and the updated launcher layout remain unverified. This change awaits a release.
+
+- The Bed Wars proxy keeps players on the server’s shared spectator team when its rules govern nametag or teammate visibility. The Minecraft 1.8.9 loopback reproduced the missing membership and verified spectator visibility settings, sidebar name collisions, and ordinary invisibility. Live Hypixel gameplay remains unverified. This fix awaits a release.
+
+- Pregame nick alerts use the reference checker's case-insensitive join-name comparison against original tab profiles in `src/denick/lobbyNickAlerts.js`. Repeated joins restart the timer and profile names keep their connection lifetime across respawns. Unit tests cover 100 simulated arrival times and formatted profiles. Minecraft 1.8.9 loopback tests cover repeat timing, tab updates, respawns, server changes, game start, disconnect, live settings, and local-only delivery. Windows Electron verification covered defaults, all delay choices, saving and reloading toggles, keyboard interaction, and visibility at 1024 x 680. A nickname that already appears in the tab profiles cannot trigger this alert. Live Hypixel detection accuracy remains unverified. This change awaits a release.
+
+- Published Fury 1.3.2 on 2026-12-07. Verified the six public downloads, update manifest, tracked routes, release notes, and Windows updater metadata. The packaged logo label and tooltip matched on Windows x64, macOS Intel, and macOS Apple Silicon. Live Hypixel gameplay with the fix remains unverified. The first update feed check returned 1.3.1 immediately after deployment. Read-only verification later confirmed the exact approved feed and all public files. Evidence is in `output/release-1.3.2/LIVE-VERIFICATION.json` and `output/release-prepared/1.3.2/PUBLICATION-RECOVERY.json`.
+
+- Optimized Minecraft AES-CFB8 on Electron runtimes that lack native CFB8 in `src/net/minecraftCfb8.js`. Five Windows x64 loopback runs per build, with encryption on both connections, reduced median movement delay after 20 harder-to-compress chunks from 845 ms in published Fury 1.3.1 to 163 ms in the local package. The developer build measured 131 ms. During the same burst, the 95th-percentile input delay dropped from 801 ms to 3 ms, and the median sampled peak proxy memory rose from 145 MiB to 181 MiB. All chunk bytes and order, movement probes, and keep-alives matched. Cipher vectors, compatibility, session reliability, and packaged source parity checks passed. Results are in `output/fury-proxy-parity/cfb8-comparison.json`. Live Hypixel gameplay and native macOS burst performance remain unverified. This change shipped in Fury 1.3.2.
+
+- Published Fury 1.3.1 on 2026-12-07. Verified the six public downloads, update manifest, tracked routes, release notes, and Windows updater metadata. The packaged logo label and tooltip matched on Windows x64, macOS Intel, and macOS Apple Silicon. Live Hypixel gameplay with the fix remains unverified. Evidence is in output/release-1.3.1/LIVE-VERIFICATION.json and output/release-prepared/1.3.1/PUBLICATION-RESULT.json.
+
+- While reproducing the 1.3.0 freeze on the installed Windows build through StopTheLag, Fury's local health checks repeatedly timed out. The live CPU profile showed the Minecraft protocol's JavaScript AES-CFB8 encryptor dominating the proxy thread. Electron 42.1.0 lacks native AES-CFB8, so the 256 KiB local compression threshold fed it entire uncompressed chunks. The proxy now keeps the protocol's 256-byte local threshold on runtimes without native AES-CFB8 and retains the higher threshold where the native cipher is available. The upstream negotiation is unchanged. Three encrypted 1.8.9 loopback bursts of 80 chunks using the installed Windows Electron runtime reduced movement delay from 3.25–4.35 seconds in the shipped app to 70–83 ms with the source fix. All chunks arrived intact and in order. Peak memory, live Hypixel with the fix, and native macOS remain unverified. This fix shipped in Fury 1.3.1.
+
+- Published Fury 1.3.0 on 2026-12-06. Verified all six downloads and their hashes, the update manifest, tracked routes, release notes, and Windows updater metadata. The updated Aurora guide passed packaged verification on all three platforms. Apple Silicon passed on a retry of the same source. Live provider and gameplay checks remain outside this verification. Evidence is in output/release-1.3.0/LIVE-VERIFICATION.json and output/release-prepared/1.3.0/PUBLICATION-RESULT.json.
 
 - The setup guide links to the Vega bot and illustrates how to copy an Aurora API key using `/api view` in a Discord DM. The isolated Windows Electron check verified the link target and image at 1024 px and 1440 px. Live Discord interaction was not tested. This change awaits a release.
 

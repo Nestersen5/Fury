@@ -1,10 +1,12 @@
 'use strict';
 
+const { cleanPregameSidebarText } = require('./pregame_chat');
+
 // Pure helpers for the Duels scan: turning what Hypixel shows on the
 // sidebar / in game-start chat into (a) the DUELS_MODE_DEFS entry we are
 // playing and (b) the list of opponent IGNs to look up.
 //
-// Kept dependency-free so it is unit-testable in isolation (test_duels_scan.js).
+// Kept independent of the proxy so it is unit-testable in isolation.
 // The host (proxy.js) owns DUELS_MODE_DEFS and passes it in — this module
 // never imports it, so the two can't drift apart in surprising ways.
 
@@ -254,6 +256,13 @@ function isDuelsLobbyScoreboard(title = '', lines = []) {
     return lines.some(line => /^(?:duel other players with\s*:|\/duel\s+<player>)$/i.test(stripFmt(line).trim()));
 }
 
+const PREGAME_SIDEBAR_ROW = /^(?:players\s*:\s*\d+\s*\/\s*\d+$|waiting(?:\s+for players)?[.!…]*$|starting\s+in\s*:?\s*\d)/i;
+
+function isDuelsPregameScoreboard(title, lines, modeName) {
+    if (!/\bDUELS?\b/i.test(stripFmt(title)) && !bedwarsDuelsIntroMode(modeName)) return false;
+    return lines.some(line => PREGAME_SIDEBAR_ROW.test(cleanPregameSidebarText(line)));
+}
+
 // Explicit Bed Wars Duels titles are authoritative before detail lines arrive.
 // Generic DUELS titles still need Mode/Opponent evidence to exclude the lobby.
 function isDuelsScoreboard(title = '', lines = []) {
@@ -277,6 +286,7 @@ module.exports = {
     isDuelsScoreboard,
     bedwarsDuelsIntroMode,
     isDuelsLobbyScoreboard,
+    isDuelsPregameScoreboard,
     looksLikeIgn,
     SCOREBOARD_NAME_TO_ID
 };

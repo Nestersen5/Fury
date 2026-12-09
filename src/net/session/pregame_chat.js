@@ -100,6 +100,7 @@ function parseBedwarsPregameChat(value = '') {
 
 module.exports = {
     detectLobbyModeScoreboard,
+    cleanPregameSidebarText,
     isBedwarsPregameScoreboard,
     parseBedwarsPregameMap,
     reconstructScoreboardLine,

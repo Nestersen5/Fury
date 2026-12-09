@@ -159,6 +159,7 @@ const { createProxyStatus } = require('./src/net/proxyStatus.js');
 const { createPartyTracker, isWithinReconnectGrace } = require('./src/net/session/partyTracking.js');
 const { createPartyArrivalCheck, PARTY_SPLIT_WARNING_INTERVAL_MS } = require('./src/party/arrivalCheck.js');
 const { createPartyCoordination } = require('./src/party/coordinationClient.js');
+const { createLobbyNickAlerts } = require('./src/denick/lobbyNickAlerts');
 const { networkKey: partyCoordinationNetworkKey } = require('./src/party/coordinationProtocol.js');
 const { createQueueTimeTracker } = require('./src/session/queueTime.js');
 const { classifyPartyOverview } = require('./src/party/overview.js');
@@ -573,6 +574,7 @@ let pregameChatStatsEnabled = true;
 let queueTimeEnabled = true;
 let queueTimePartyChatEnabled = false;
 let partySplitWarningsEnabled = true;
+let lobbyNickAlertSettings;
 let autoDodgeEnabled = false;
 let autoDodgeDelaySeconds = 10;
 let autoDodgeLeaveMode = 'before_start';
@@ -998,6 +1000,10 @@ function loadFeatureConfig(options = {}) {
     queueTimeEnabled = features.queueTimeEnabled;
     queueTimePartyChatEnabled = features.queueTimePartyChatEnabled;
     partySplitWarningsEnabled = features.partySplitWarningsEnabled;
+    lobbyNickAlertSettings = {
+        lobbyNickAlertsEnabled: features.lobbyNickAlertsEnabled,
+        lobbyNickAlertsDelaySeconds: features.lobbyNickAlertsDelaySeconds
+    };
     autoDodgeEnabled = features.autoDodgeEnabled;
     autoDodgeDelaySeconds = features.autoDodgeDelaySeconds;
     autoDodgeLeaveMode = features.autoDodgeLeaveMode;
@@ -1137,6 +1143,7 @@ function currentFeatureConfigSnapshot() {
         queueTimeEnabled,
         queueTimePartyChatEnabled,
         partySplitWarningsEnabled,
+        ...lobbyNickAlertSettings,
         autoDodgeEnabled,
         autoDodgeDelaySeconds,
         autoDodgeLeaveMode,
@@ -1665,6 +1672,7 @@ const healthServer = createHealthServer({
         queueTimeEnabled,
         queueTimePartyChatEnabled,
         partySplitWarningsEnabled,
+        ...lobbyNickAlertSettings,
         overlayAutoAddOutsideGamesOnly: true,
         overlayAutoClearOnGameStartEnd: true,
         showDenickedRealIgn,
@@ -2220,6 +2228,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         // Bed Wars Duels can use a plain BED WARS sidebar. Keep the confirmed
         // classification through partial packets and the post-game sidebar.
         let bedwarsDuelConfirmed = false;
+        let duelsPregameSidebar = false;
+        let duelsRoundStarted = false;
         let duelsAutoScanTimer = null;
         let nicknameDuelsScansPending = 0;
         // Active live /share streaming sink, if a scan is currently feeding one.
@@ -3673,6 +3683,15 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             onChange: queuePartyCoordinationUpdate,
             onError: error => console.error('[Party Nicknames]', error.message)
         });
+        const lobbyNickAlerts = createLobbyNickAlerts({
+            getSettings: () => lobbyNickAlertSettings,
+            canCheck: () => !proxyStopping && client.state === mc.states.PLAY && !gameActive
+                && !inReplayViewer && !duelsRoundStarted && (duelsPregameSidebar || !duelsState.opponents.length),
+            isOwnName: isOwnPlayerName,
+            getKnownDenick: findKnownDenickByNick,
+            isTeammate: (nick, realName) => isConfirmedPregamePartyMember(realName) || isSameTeamAsClient(nick),
+            sendChat: message => sendChat(client, message)
+        });
         const partyArrivalCheck = createPartyArrivalCheck({
             enabled: partySplitWarningsEnabled,
             getCoordination: name => partyCoordination?.evidence(name),
@@ -3733,6 +3752,10 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (!/\d{1,2}\/\d{1,2}\/\d{2,4}/.test(text || '')) return;
             const id = pregameLobbyIdForScoreboard(text);
             if (id && id !== partyCoordinationWorldServerId) {
+                if (partyCoordinationWorldServerId) {
+                    lobbyNickAlerts.reset();
+                    resetDuelsNickAlertPhase();
+                }
                 partyCoordinationWorldServerId = id;
                 queuePartyCoordinationUpdate();
                 nicknameSharing.request();
@@ -4745,7 +4768,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             }
             if (active === inReplayViewer) return;
             inReplayViewer = active;
-            if (!active) replaySidebarSeen = false;
+            if (active) lobbyNickAlerts.reset();
+            else replaySidebarSeen = false;
             stopReplayClipAnnouncement();
             if (active) replayClipsTimer = setTimeout(() => announceReplayClips(0), REPLAY_CLIPS_RETRY_MS);
         }
@@ -7895,6 +7919,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
 
         function clearTrackedScoreboard() {
             partyCoordinationWorldServerId = null;
+            resetDuelsNickAlertPhase();
             queuePartyCoordinationUpdate();
             teamDebug.mark('scoreboard_reset', { gameSessionId, gameActive, currentGamemode });
             scoreboardLines.clear();
@@ -7916,6 +7941,17 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 const team = teamName ? rawScoreboardTeams.get(teamName) : null;
                 return reconstructScoreboardLine(entry, team);
             });
+        }
+
+        function resetDuelsNickAlertPhase() {
+            duelsPregameSidebar = false;
+            duelsRoundStarted = false;
+        }
+
+        function closeDuelsPregameNickAlerts() {
+            if (duelsRoundStarted) return;
+            duelsRoundStarted = true;
+            lobbyNickAlerts.reset();
         }
 
         function observeBedwarsDuelsIntro(text) {
@@ -7973,11 +8009,19 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const title = getCurrentScoreboardTitle();
             const lines = getScoreboardLineList();
             if (isDuelsLobbyScoreboard(title, lines)) {
+                if (duelsPregameSidebar) lobbyNickAlerts.reset();
+                resetDuelsNickAlertPhase();
                 bedwarsDuelConfirmed = false;
                 if (duelsState.active) clearDuelsState('duels_lobby');
                 return true;
             }
             const info = extractDuelsInfoFromScoreboard(lines);
+            const waiting = isDuelsPregameScoreboard(title, lines, info.modeName);
+            // A rematch can reuse the previous mode and opponent data. A new
+            // waiting sidebar opens the next round, but a lingering one never
+            // reopens the round after start chat.
+            if (waiting && !duelsPregameSidebar) duelsRoundStarted = false;
+            duelsPregameSidebar = waiting;
             const bedwarsTitleMode = bedwarsDuelsIntroMode(title);
             const bedwarsDuelMode = bedwarsDuelsIntroMode(info.modeName) || bedwarsTitleMode;
             if (bedwarsDuelMode) observeBedwarsDuelsIntro(bedwarsDuelMode);
@@ -7997,6 +8041,9 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             if (!isDuelsScoreboard(title, lines)) {
                 if (duelsState.active) clearDuelsState('left_duel');
                 return false;
+            }
+            if (!waiting && (info.opponents.length || lines.some(line => /^\s*Time Left\s*:/i.test(stripAnsi(line))))) {
+                closeDuelsPregameNickAlerts();
             }
 
             const previousMode = duelsState.modeDef;
@@ -9036,12 +9083,14 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             return { sender, message };
         }
 
+        function isConfirmedPregamePartyMember(name) {
+            const tracked = partyTracker.isTrackedMember(name);
+            return partyTracker.hasUsableState() && partyTracker.isInParty() && tracked;
+        }
+
         function hidePregamePartyMember(name) {
             return shouldHidePregamePartyMember(name, {
-                isPartyMember: member => {
-                    const tracked = partyTracker.isTrackedMember(member);
-                    return partyTracker.hasUsableState() && partyTracker.isInParty() && tracked;
-                },
+                isPartyMember: isConfirmedPregamePartyMember,
                 getKnownDenick: findKnownDenickByNick
             });
         }
@@ -10308,6 +10357,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             clearPendingAutoScan();
             scanInProgress = false;
             scanInProgressPromise = null;
+            lobbyNickAlerts.reset();
             gameActive = true;
             presentAtGameStart = false;
             bedwarsTeamwipes.reset();
@@ -10584,7 +10634,10 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             const startingNewGame = !gameActive;
             const resumedSessionGame = startingNewGame && !observedStart && !bedwarsPregameActive
                 ? sessionTracker.getResumableGame?.({ mode, serverId: pregameLobbyIdForScoreboard(getCurrentScoreboardText()) }) : null;
-            if (startingNewGame) queueTimeTracker.gameStart(mode);
+            if (startingNewGame) {
+                lobbyNickAlerts.reset();
+                queueTimeTracker.gameStart(mode);
+            }
             const localObservedFromStart = observedStart || (mode === 'BEDWARS' && bedwarsPregameActive);
             const localQueue = mode === 'BEDWARS' ? bedwarsPregameLocalQueue : null;
             const localStandardBedwars = Boolean(localQueue && !bedwarsPregameLocalUnsupported
@@ -10927,6 +10980,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 }
                 const isBedwarsTeam = Boolean(teamInfo.isBedwarsTeam || getBedwarsTeamInfo(baseTeamName));
                 if (!isBedwarsTeam && gameActive && currentGamemode === 'BEDWARS' && isKnownTabPlayer(playerName)) {
+                    if (hasBedwarsSharedVisibilityTeam(playerName)) return;
                     // A sidebar line can collide with a live player name. Do
                     // not promote that sidebar entry into the server-team
                     // registry, and remove it from the client's team map so
@@ -11523,6 +11577,18 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             );
         }
 
+        function hasBedwarsSharedVisibilityTeam(name) {
+            if (!gameActive || currentGamemode !== 'BEDWARS') return false;
+            const rawTeamName = scoreboardEntryTeams.get(name);
+            const team = defaultTabSnapshot.teams.get(rawTeamName);
+            if (!team || !originalScoreboardTeamsOnClient.has(rawTeamName)
+                || isBedwarsScoreboardTeam(rawTeamName, getScoreboardTeamInfo(rawTeamName))) return false;
+            // Spectators can share a server team whose membership controls
+            // nametag visibility and whether friends can see invisible entities.
+            const canSeeInvisibleTeammates = (team.friendlyFire & 0x02) !== 0;
+            return canSeeInvisibleTeammates || team.nameTagVisibility === 'hideForOtherTeams';
+        }
+
         // Sidebar teams (team_12, team_13, etc.) are also scoreboard teams,
         // but they are never valid above-head teams for a BedWars player. A
         // nick lookup failure used to make restorePlayerOriginalTeam trust a
@@ -11777,10 +11843,8 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             } catch (e) {}
         }
 
-        // Duels teams carry no BedWars evidence, so the trusted lookup below
-        // rejects them all. There the live membership is the answer: Hypixel
-        // already keeps that team current on the client, so only the seat moves.
-        function restorePlayerDuelsTeam(name) {
+        // Hypixel keeps these teams current on the client, so only the seat moves.
+        function restorePlayerLiveScoreboardTeam(name) {
             const rawTeamName = scoreboardEntryTeams.get(String(name || ''));
             if (!rawTeamName || !originalScoreboardTeamsOnClient.has(rawTeamName)) return false;
             try {
@@ -11790,7 +11854,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         }
 
         function restorePlayerOriginalTeam(name) {
-            if (duelsState.active) return restorePlayerDuelsTeam(name);
+            if (duelsState.active || hasBedwarsSharedVisibilityTeam(name)) return restorePlayerLiveScoreboardTeam(name);
             const trusted = trustedOriginalScoreboardTeamForPlayer(name);
             if (!trusted?.rawTeamName) return false;
             // Both packets below address an existing team: a 1.8 client applies
@@ -11860,6 +11924,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             Array.from(gameRoster).forEach(name => {
                 if (!isValidPlayerName(name) || isOwnPlayerName(name)) return;
                 if (isDenickAliasDuplicate(name)) return;
+                if (hasBedwarsSharedVisibilityTeam(name)) return;
                 const key = nickKey(name);
                 if (isPlayerEntityInvisible(name) || isPlayerHiddenByTeamRemoval(name)) {
                     keepHiddenNametagTeam(pending, key, name);
@@ -13113,6 +13178,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
         applyLiveFeatureSettings = () => {
             autoDodger.revalidate();
             lobbySpam.syncSettings();
+            if (!lobbyNickAlertSettings.lobbyNickAlertsEnabled) lobbyNickAlerts.cancelPending();
             dailyRewards.syncSettings();
             nicknameSharing.request();
             lobbySidebar.refresh();
@@ -13300,6 +13366,9 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                 // over (e.g. from one replay into the next).
                 clearAnticheatDetectors();
                 replayTabEntries.clear();
+                if (meta.name === 'login') lobbyNickAlerts.clear();
+                else lobbyNickAlerts.reset();
+                resetDuelsNickAlertPhase();
                 partyArrivalTabNames.clear();
                 partyArrivalWorldStartedAt = Date.now();
                 partyCoordinationWorld += 1;
@@ -13434,13 +13503,18 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
 
             if (meta.name === 'player_info') {
                 const action = PLAYER_INFO_ACTIONS[data.action] || data.action;
-                for (const player of data.data || []) {
-                    const uuid = normalizeUuid(player.UUID || player.uuid);
-                    if (!uuid) continue;
-                    if (action === 'remove_player' || data.action === 4) partyArrivalTabNames.delete(uuid);
-                    else if (action === 'add_player' || data.action === 0) {
-                        partyArrivalTabNames.delete(uuid);
-                        if (isValidPlayerName(player.name)) partyArrivalTabNames.set(uuid, player.name);
+                if (action === 'add_player' || action === 'remove_player') {
+                    for (const player of data.data || []) {
+                        const uuid = normalizeUuid(player.UUID || player.uuid);
+                        if (!uuid) continue;
+                        if (action === 'remove_player') {
+                            lobbyNickAlerts.removeProfile(uuid);
+                            partyArrivalTabNames.delete(uuid);
+                        } else {
+                            lobbyNickAlerts.addProfile(uuid, player.name);
+                            partyArrivalTabNames.delete(uuid);
+                            if (isValidPlayerName(player.name)) partyArrivalTabNames.set(uuid, player.name);
+                        }
                     }
                 }
                 partyArrivalTracker.observePlayerInfo(data, action);
@@ -13731,7 +13805,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     const position = data.position || 0;
                     const isActionBar = position === 2;
                     const cleanChatText = stripAnsi(text).toLowerCase();
-                    if (!isActionBar) observeBedwarsDuelsIntro(text);
+                    if (!isActionBar && observeBedwarsDuelsIntro(text)) closeDuelsPregameNickAlerts();
                     if (!isActionBar && !killMessageLogger.isBusy()) observeKillMessagePreviewChat(client, text);
                     if (!isActionBar) observeOwnNickChat(text);
                     if (!isActionBar) observeAutoDenickChat(text);
@@ -13744,6 +13818,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     if (!isActionBar) observeBedwarsPregameChat(text);
                     if (!isActionBar) partyArrivalTracker.observeChatLine(text);
                     if (!isActionBar) partyArrivalCheck.observeChatLine(text);
+                    if (!isActionBar && lobbyNickAlertSettings.lobbyNickAlertsEnabled) lobbyNickAlerts.observeChatLine(text);
                     if (!isActionBar) observeChatTriggersForOverlay(text);
                     if (!isActionBar) observeSessionGameChat(text);
                     if (!isActionBar) recapDelivery.observeChat(text);
@@ -13769,6 +13844,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                             || cleanChatText.includes("teleporting")
                         )));
                     if (lobbyTransferMessage) {
+                        lobbyNickAlerts.reset();
                         bedwarsDuelConfirmed = false;
                         quickMathsSession.reset();
                         leaveBedwarsPregame({ preserveProfiles: false, reason: 'lobby_transfer' });
@@ -13793,9 +13869,10 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
                     // even if the scoreboard packet raced this chat line.
                     if (!isActionBar && /opponents?\s*:/i.test(stripAnsi(text))) {
                         updateDuelsStateFromScoreboard();
-                        if (duelsState.active) {
+                        if (duelsState.active || duelsPregameSidebar) {
                             const opps = parseOpponentsFromLabeledLine(text);
-                            if (opps.length > 0) {
+                            if (opps.length > 0) closeDuelsPregameNickAlerts();
+                            if (opps.length > 0 && duelsState.active) {
                                 duelsState.opponents = opps;
                                 nicknameDuelsSession = duelsState.sessionId;
                                 scheduleDuelsAutoScan();
@@ -13874,6 +13951,7 @@ function createProxyServer(port, targetHost, serverName, options = {}) {
             partyArrivalCheck.stop();
             partyArrivalPreview.stop();
             partyArrivalTracker.stop();
+            lobbyNickAlerts.clear();
             clearPendingAutoScan();
             if (duelsAutoScanTimer) clearTimeout(duelsAutoScanTimer);
             if (duelsStatsRefreshTimer) clearTimeout(duelsStatsRefreshTimer);
@@ -15046,6 +15124,7 @@ const {
     extractDuelsInfoFromScoreboard,
     isDuelsScoreboard,
     isDuelsLobbyScoreboard,
+    isDuelsPregameScoreboard,
     bedwarsDuelsIntroMode
 } = require('./src/net/session/duelsMatch.js');
 const { createAutoDodger } = require('./src/dodge/autoDodge.js');

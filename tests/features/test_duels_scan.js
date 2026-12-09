@@ -12,6 +12,7 @@ const {
     extractDuelsInfoFromScoreboard,
     isDuelsScoreboard,
     isDuelsLobbyScoreboard,
+    isDuelsPregameScoreboard,
     bedwarsDuelsIntroMode
 } = require('../../src/net/session/duelsMatch.js');
 const { createStatsCollector } = require('../../src/stats/collect.js');
@@ -182,6 +183,11 @@ assert.strictEqual(sumoFamily.modeCount, 1);
     assert(isDuelsScoreboard('BED RUSH DUEL', []), 'The short Rush title identifies the duel');
     assert(isDuelsScoreboard('BED WARS', ['Mode: Bed Rush Duel']), 'The short Rush mode identifies the duel');
     assert(!isDuelsScoreboard('DUELS', []), 'The generic Duels lobby remains excluded');
+    assert(isDuelsPregameScoreboard('§eDUELS', ['Starting in 5s'], 'Classic Duel'));
+    assert(isDuelsPregameScoreboard('BED WARS DUELS', ['Waiting...']));
+    assert(isDuelsPregameScoreboard('BED WARS', ['Players: §a2\u{10000}/2'], 'Bed Rush Duel'));
+    assert(!isDuelsPregameScoreboard('BED WARS', ['Players: 8/16'], 'Doubles'));
+    assert(!isDuelsPregameScoreboard('DUELS', ['Time Left: 14:59', 'Opponent: Alpha'], 'Classic Duel'));
     const { isBedwarsPregameScoreboard } = require('../../src/net/session/pregame_chat');
     assert(!isBedwarsPregameScoreboard('BED WARS DUELS Map: Arena Mode: Bed Wars Duel Players: 2/2 Starting in 1s'));
     const context = vm.createContext({
@@ -191,7 +197,11 @@ assert.strictEqual(sumoFamily.modeCount, 1);
         bedwarsPregameActive: true,
         bedwarsDuelConfirmed: false,
         nicknameDuelsSession: null,
-        isDuelsScoreboard, isDuelsLobbyScoreboard, extractDuelsInfoFromScoreboard, isBedwarsPregameScoreboard,
+        isDuelsScoreboard, isDuelsLobbyScoreboard, isDuelsPregameScoreboard, extractDuelsInfoFromScoreboard, isBedwarsPregameScoreboard,
+        duelsPregameSidebar: false,
+        duelsRoundStarted: false,
+        resetDuelsNickAlertPhase() {},
+        closeDuelsPregameNickAlerts() {},
         getCompactScoreboardText: value => value.toUpperCase().replace(/[^A-Z]/g, ''),
         detectLobbyFromScoreboard: require('../../src/net/session/pregame_chat').detectLobbyModeScoreboard,
         getCurrentScoreboardTitle: () => context.title,
@@ -272,8 +282,8 @@ assert.strictEqual(sumoFamily.modeCount, 1);
     assert(!context.duelsState.active && !context.bedwarsDuelConfirmed);
     context.lines = ['Mode: Classic Duel'];
     assert(context.updateDuelsStateFromScoreboard() && context.duelsState.active, 'A new duel can activate normally');
-    assert(proxy.indexOf('if (!isActionBar) observeBedwarsDuelsIntro(text);')
-        < proxy.indexOf('if (!isActionBar) observeSessionGameChat(text);'),
+    const introObserver = proxy.indexOf('if (!isActionBar && observeBedwarsDuelsIntro(text))');
+    assert(introObserver >= 0 && introObserver < proxy.indexOf('if (!isActionBar) observeSessionGameChat(text);'),
     'Duel introduction is classified before session chat observations');
 }
 

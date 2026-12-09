@@ -229,6 +229,34 @@ require(${JSON.stringify(path.join(root, 'src/stats/fetch.js'))}).createStatsFet
         assert.strictEqual(changed.state.myTeam, 'Green');
         assert(!changed.state.registry.find(team => team.name === 'Green').players.includes('GreenPlayer'));
         assert.strictEqual(changed.client.teams.find(team => team.team === changed.state.players.find(row => row.name === 'GreenPlayer').nametag.teamName).color, 12);
+
+        // After final kills, the server can put invisible spectators on a
+        // shared team so they can see one another. Keep both client seats.
+        upstreamClient.write('scoreboard_team', {
+            team: 'Observers', mode: 0, name: 'Observers', prefix: '\u00a77', suffix: '',
+            friendlyFire: 2, nameTagVisibility: 'hideForOtherTeams', color: 7,
+            players: ['DebugObserver', 'GreenPlayer']
+        });
+        upstreamClient.write('named_entity_spawn', {
+            entityId: 20, playerUUID: '33333333-3333-3333-3333-333333333333',
+            x: 0, y: 80 * 32, z: 0, yaw: 0, pitch: 0, currentItem: 0,
+            metadata: [{ key: 0, type: 0, value: 0x20 }]
+        });
+        await delay(800);
+        for (const name of ['DebugObserver', 'GreenPlayer']) {
+            const team = clientTeamFor(name);
+            assert.strictEqual(team?.team, 'Observers', `${name} keeps the shared spectator team`);
+            assert.strictEqual(team.nameTagVisibility, 'hideForOtherTeams');
+            assert.strictEqual(team.friendlyFire & 2, 2);
+        }
+        upstreamClient.write('scoreboard_team', {
+            team: 'team_12', mode: 0, name: 'team_12', prefix: 'Diamond II in ', suffix: '',
+            friendlyFire: 0, nameTagVisibility: 'always', color: 15, players: ['WhitePlayer']
+        });
+        await eventually(async () => {
+            assert(downstreamPackets.some(packet => packet.team === 'team_12' && packet.mode === 4
+                && packet.players.includes('WhitePlayer')));
+        }, 'Removing the sidebar entry that collides with a player name');
         assert.deepStrictEqual(errors, []);
         console.log(`Team debug integration passed: report mismatches, tab/nametag colors, teammate audience, self/teammate/opponent invisibility, original-team restoration, neutral updates, regrouping and recreate boundaries. Reports: ${reportDirectory}`);
     } finally {

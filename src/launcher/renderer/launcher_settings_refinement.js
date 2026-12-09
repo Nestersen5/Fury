@@ -134,7 +134,8 @@ function mount({document,node,button}){
     });
     nicknameModule.classList.add('fury-nickname-settings');
     nicknameHeading.querySelector('h2').id='denick-settings-title';
-    nicknameModule.replaceChildren(...nicknameGroups);
+    const lobbyNickAlerts = $('#lobby-nick-alerts-title').closest('section');
+    nicknameModule.replaceChildren(...nicknameGroups, lobbyNickAlerts);
     // Overlay & chat uses the same text-led groups; retain every live input.
     const overlayPage=$('[data-settings-subpage="overlay"]');
     const oldOverlayModules=[...overlayPage.children].filter(el=>!el.classList.contains('fury-category-heading'));

@@ -227,6 +227,16 @@
       "fixes": [
         "Reduced stutter when Minecraft loads large areas through Fury."
       ]
+    },
+    {
+      "version": "1.3.3",
+      "features": [
+        "Get private pregame alerts for possible nicks in Bed Wars and Duels, with a running total that skips teammates whose nicks you?ve saved."
+      ],
+      "improvements": [],
+      "fixes": [
+        "Fixed missing nametags for other spectators after you?re final-killed in Bed Wars."
+      ]
     }
   ]
 }

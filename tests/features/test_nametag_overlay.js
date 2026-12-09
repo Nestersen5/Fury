@@ -600,6 +600,7 @@ assert.strictEqual(
         isValidPlayerName: () => true, isOwnPlayerName: () => false,
         isDenickAliasDuplicate: () => false, nickKey: value => value.toLowerCase(),
         isPlayerEntityInvisible: name => tracker.isPlayerEntityInvisible(name),
+        hasBedwarsSharedVisibilityTeam: () => false,
         isPlayerHiddenByTeamRemoval: () => removedByServer,
         resolveBedwarsTeamDef: () => ({ color, letter: 'R' }),
         computeNametagFields: () => ({ prefixExtra: annotation, suffix: '' }),

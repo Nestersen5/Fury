@@ -23,6 +23,7 @@ const { SNOOZE_DURATION } = require('./src/reminders/hypixelKeyReminder.js');
 const { BEDWARS_TAB_DEFAULTS, normalizeBedwarsTabSettings } = require('./src/session/bedwarsTabSettings.js');
 const { normalizeUrchinRequestSettings } = require('./features/urchin_client.js');
 const { normalizeHypixelRequestSettings } = require('./features/hypixel_api_client.js');
+const { normalizeLobbyNickAlertDelay } = require('./src/denick/lobbyNickAlerts');
 const SERVER_DEFAULTS = require('./src/net/serverDefaults');
 
 const paths = {
@@ -158,6 +159,8 @@ const defaults = {
         autoScanOnGameStart: true,
         autoGamblerEnabled: false,
         quickMathsEnabled: false,
+        lobbyNickAlertsEnabled: false,
+        lobbyNickAlertsDelaySeconds: 1,
         autoSkinDenickEnabled: true,
         autoStatsDenickEnabled: true,
         autoSaveTeammateNicknames: true,
@@ -478,6 +481,9 @@ function loadFeatureSettings() {
     if (savedFeatures.bedwarsSidebarTeamColorsEnabled === undefined) {
         features.bedwarsSidebarTeamColorsEnabled = Boolean(features.accentBedwarsEventLabelsEnabled);
     }
+    features.lobbyNickAlertsEnabled = features.lobbyNickAlertsEnabled === true;
+    features.lobbyNickAlertsDelaySeconds = normalizeLobbyNickAlertDelay(features.lobbyNickAlertsDelaySeconds);
+    delete features.lobbyNickAlertsShowName;
     features.bedwarsLobbyScoreboardEnabled = features.bedwarsLobbyScoreboardEnabled === true;
     features.shareTagsTeamSummary = features.shareTagsTeamSummary === true;
     features.shareTagsAutoMethod = features.shareTagsAutoMethod === true;
@@ -583,6 +589,8 @@ function saveFeatureSettings(features) {
             ? Boolean(next.quickMathsEnabled)
             : defaults.features.quickMathsEnabled,
         autoGamblerEnabled: false, // Retired; ignore legacy saved values.
+        lobbyNickAlertsEnabled: next.lobbyNickAlertsEnabled === true,
+        lobbyNickAlertsDelaySeconds: normalizeLobbyNickAlertDelay(next.lobbyNickAlertsDelaySeconds),
         autoSkinDenickEnabled: Boolean(next.autoSkinDenickEnabled),
         autoStatsDenickEnabled: Boolean(next.autoStatsDenickEnabled),
         autoSaveTeammateNicknames: true,

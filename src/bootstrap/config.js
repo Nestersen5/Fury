@@ -133,6 +133,8 @@ function createConfigLoader(deps) {
             autoScanOnGameStart: true,
             autoGamblerEnabled,
             quickMathsEnabled: bool('quickMathsEnabled', false),
+            lobbyNickAlertsEnabled: features.lobbyNickAlertsEnabled === true,
+            lobbyNickAlertsDelaySeconds: features.lobbyNickAlertsDelaySeconds,
             autoSkinDenickEnabled: bool('autoSkinDenickEnabled', true),
             autoStatsDenickEnabled: bool('autoStatsDenickEnabled', true),
             autoSaveTeammateNicknames: true,

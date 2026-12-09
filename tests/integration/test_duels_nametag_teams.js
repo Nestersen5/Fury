@@ -63,6 +63,7 @@ function createClientTeams() {
     const [directPort, failoverPort, healthPort, upstreamPort, cosmeticPort, blockedPort] = await unusedPorts(6);
     fs.writeFileSync(path.join(directory, 'server_config.json'), JSON.stringify({ proxyCustomPort: 0, proxyDirectPort: directPort, proxyFailoverPort: failoverPort, healthPort, proxyDirectHost: '127.0.0.1', proxyFailoverHost: '127.0.0.1' }));
     fs.writeFileSync(path.join(directory, 'features_config.json'), JSON.stringify({ apiKillSwitchEnabled: !auroraOnly, autoSkinDenickEnabled: false, autoStatsDenickEnabled: false, tabStatsEnabled: true, nametagOverlayEnabled: true,
+        lobbyNickAlertsEnabled: true, lobbyNickAlertsDelaySeconds: 1,
         ...(auroraOnly ? { tabStatsDuelsFields: ['name', 'wlr', 'kdr', 'ws'] } : {}) }));
     if (auroraOnly) fs.writeFileSync(path.join(directory, 'statmod_key.txt'), 'Aurora API key: aurora-fixture\n');
     const preload = path.join(directory, 'offline-fixture.js');
@@ -339,9 +340,41 @@ if (${auroraOnly}) {
         await eventually(() => assert(chatMessages.slice(lobbyScanStart).some(message => message.includes('only available while you are in an active'))),
             'The lobby no longer accepts a scan');
 
+        const chat = text => upstreamClient.write('chat', { message: JSON.stringify({ text }), position: 0 });
+        const nickAlerts = () => chatMessages.filter(message => message.includes('Nick joined'));
+        upstreamClient.write('scoreboard_objective', { name: 'duels', action: 1 });
+        upstreamClient.write('scoreboard_objective', { name: 'duels', action: 0, displayText: 'BED WARS DUELS', type: 'integer' });
+        upstreamClient.write('scoreboard_display_objective', { name: 'duels', position: 1 });
+        sidebarLine('Mode: Bed Wars Duel', 4);
+        chat('§kALPHA§r has joined (1/2)!');
+        chat('§kFirstAlias§r has joined (2/2)!');
+        sidebarLine('Players: 2/2', 3);
+        sidebarLine('Starting in 5s', 2);
+        await eventually(() => assert.equal(nickAlerts().length, 1), 'Checking nicknames before a Bed Wars Duel starts', 3000);
+        assert.match(nickAlerts()[0], /"text":"1".* nick in total/);
+
+        chat('PendingAlias has joined (2/2)!');
+        chat('Bed Wars Duel');
+        sidebarLine('Starting in 1s', 2);
+        chat('LateAlias has joined (2/2)!');
+        await delay(1200);
+        assert.equal(nickAlerts().length, 1, 'Starting the duel cancels checks even while the waiting sidebar lingers');
+
+        sidebarLine('Players: 2/2', 3, 1);
+        sidebarLine('Starting in 1s', 2, 1);
+        sidebarLine('Time Left: 14:59', 2);
+        chat('Opponent: Alpha');
+        sidebarLine('Time Left: 14:59', 2, 1);
+        upstreamClient.write('scoreboard_objective', { name: 'duels', action: 2, displayText: 'DUELS', type: 'integer' });
+        sidebarLine('Mode: Classic Duel', 4);
+        sidebarLine('Players: 2/2', 3);
+        chat('NextAlias has joined (2/2)!');
+        await eventually(() => assert.equal(nickAlerts().length, 2), 'Checking nicknames in the next Classic Duel waiting room', 3000);
+        assert.match(nickAlerts()[1], /"text":"1".* nick in total/);
+
         assert.deepStrictEqual(clientTeams.rejected, [], 'overlay teams must never collide on the client');
         assert.deepStrictEqual(errors, []);
-        console.log('Duels integration passed: early stats, Rush, team rendering, scorecard navigation and live layout changes.');
+        console.log('Duels integration passed: early stats, Rush, team rendering, scorecard navigation, live layouts and pregame nick alerts.');
     } finally {
         player?.end();
         upstreamClient?.end();
